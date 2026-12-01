@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.models.models import BrokerAccount, BrokerType, Position, Transaction
+from app.models.models import BrokerAccount, BrokerType, Position, Transaction, gen_uuid
 from app.models.schemas import (
     BrokerAccountOut,
     LotOut,
@@ -80,32 +80,35 @@ def get_lots(
 ):
     """
     Still-open purchase lots, broken out by original buy date, computed by
-    matching each broker account's buy/sell history with FIFO or LIFO.
+    matching the buy/sell history of each security (across all broker accounts)
+    with FIFO or LIFO. Each lot is labelled with the broker it was bought at.
 
     This powers the holding-period table: knowing WHEN each remaining
     share was bought (not just the weighted average) is what a time-based
     tax exemption test needs.
     """
     accounts = {a.id: a for a in db.query(BrokerAccount).all()}
-    txs_by_account: dict[str, list[Transaction]] = {}
-    for tx in db.query(Transaction).all():
-        txs_by_account.setdefault(tx.broker_account_id, []).append(tx)
+    txs = db.query(Transaction).all()
+    isin_of = {d.transaction_id: d.isin for d in db.query(TradeDetail) if d.isin}
+
+    # same security = same ISIN (falls back to the ticker for rows without one),
+    # matched across all accounts - the same way the tax report does it
+    def security(tx) -> str:
+        return isin_of.get(tx.id) or tx.ticker
 
     out: list[LotOut] = []
-    for account_id, txs in txs_by_account.items():
-        account = accounts.get(account_id)
-        broker_label = account.broker_type.value if account else "?"
-        for lot in compute_open_lots(txs, method):
-            out.append(
-                LotOut(
-                    ticker=lot.ticker,
-                    broker=broker_label,
-                    quantity=lot.quantity,
-                    buy_price=lot.price,
-                    currency=lot.currency,
-                    bought_at=lot.bought_at,
-                )
+    for lot in compute_open_lots(txs, method, key=security):
+        account = accounts.get(lot.account_id)
+        out.append(
+            LotOut(
+                ticker=lot.ticker,
+                broker=account.broker_type.value if account else "?",
+                quantity=lot.quantity,
+                buy_price=lot.price,
+                currency=lot.currency,
+                bought_at=lot.bought_at,
             )
+        )
     return out
 
 
@@ -191,10 +194,10 @@ async def upload_t212_csv(
     details = {
         d.transaction_id: d
         for d in db.query(TradeDetail)
-        .filter(TradeDetail.transaction_id.in_([t.id for t in existing] or [""]))
-        .all()
+        .join(Transaction, Transaction.id == TradeDetail.transaction_id)
+        .filter(Transaction.broker_account_id == broker_account_id)
     }
-    known_ids = {d.external_id for d in details.values()}
+    known_ids = {d.external_id for d in details.values() if d.external_id}
     legacy = Counter()  # content key -> stored rows without details, still available to adopt
     legacy_rows: dict[tuple, list[Transaction]] = {}
     have_content = Counter()  # for rows that arrive without any ID
@@ -207,8 +210,14 @@ async def upload_t212_csv(
             legacy_rows.setdefault(k, []).append(t)
 
     def add_details(tx_id: str, tr: ParsedTrade) -> None:
-        if tr.external_id:
-            db.add(TradeDetail(transaction_id=tx_id, external_id=tr.external_id, isin=tr.isin or None))
+        # always written (also without an ID): it marks the row as "has fee details"
+        db.add(
+            TradeDetail(
+                transaction_id=tx_id,
+                external_id=tr.external_id or None,
+                isin=tr.isin or None,
+            )
+        )
         for kind, amount, ccy in tr.fees:
             db.add(TransactionFee(transaction_id=tx_id, kind=kind, amount=amount, currency=ccy))
 
@@ -239,18 +248,19 @@ async def upload_t212_csv(
                 allowance[k] -= 1
 
             row = Transaction(
+                id=gen_uuid(),
                 broker_account_id=broker_account_id,
                 ticker=tr.ticker,
                 side=tr.side,
                 quantity=tr.quantity,
                 price=tr.price,
                 currency=tr.currency,
-                fee=tr.fee_total,
+                fee=tr.fee_in_price_ccy,
                 executed_at=tr.executed_at,
             )
             db.add(row)
-            db.flush()  # assigns row.id for the detail/fee rows
             add_details(row.id, tr)
+            have_content[k] += 1  # a later file of this upload may repeat it
             added += 1
 
         dupes = len(trades) - added

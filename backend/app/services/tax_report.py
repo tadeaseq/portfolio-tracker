@@ -8,31 +8,46 @@ What it computes for a chosen period
   taxable profit  = net profit of the sales that are NOT exempt
 
 Rules used (simplified; not tax advice - always check your own situation)
-  * Which shares a sale consumed is decided by FIFO. The tax law uses FIFO for
-    securities of the same kind, so there is deliberately no LIFO here.
+  * Matching: the Income Tax Act (para. 10) does not prescribe one method for
+    pairing sales with purchases of the same security. FIFO is the common and
+    widely accepted practice and is what this report uses; the only
+    alternative some sources mention is the average price, which is not
+    implemented. Shares of one security (same ISIN, ticker as a fallback) are
+    matched across ALL broker accounts, because it is one person's holding.
   * Time test: a lot held for MORE than `time_test_years` (3) is exempt.
     "More than 3 years" is read as: the sale date is after the 3rd anniversary
     of the purchase date.
-  * Value limit: per calendar year, if the proceeds of all sales that did NOT
-    pass the time test add up to `value_limit` (100 000 CZK) or less, those
-    sales are exempt as well. If the sum is above the limit, none of them is.
-    The year is always evaluated as a whole, even if the chosen period is only
-    part of it.
+  * Value limit (100 000 CZK a year). Sources disagree on what is added up:
+      - strict reading (default, `limit_includes_time_test_sales=True`):
+        proceeds of ALL sales of the year, also those exempt by the time test;
+      - lenient reading: only sales that did NOT pass the time test.
+    If the sum is at or below the limit, the sales that failed the time test
+    are exempt; above it, they are taxable. A warning is added whenever the
+    two readings would give different results. Proceeds of sales whose
+    purchase is missing from the uploaded history are always counted (their
+    time-test status is unknown). The year is always evaluated as a whole,
+    even if the chosen period is only part of it.
   * Expenses: purchase price plus broker/exchange fees (each fee is allocated
     to the sold shares in proportion).
   * Within a tax year, losses of taxable sales offset gains of taxable sales;
     the taxable result of a year is never below zero.
+  * Dates: the broker's UTC timestamps are converted to Czech local dates
+    (Europe/Prague) - they decide the tax year, the CNB rate day and the
+    time test.
   * Currency: CNB daily rate on the day of each transaction (a purchase is
     converted with the rate of its own day, a sale with the rate of the sale).
     Pass any `rate_fn(currency, date) -> CZK per 1 unit`.
-  * Stock splits rescale the open lots (the purchase date and total cost stay).
+  * Stock splits rescale the open lots of the account that reports them (the
+    purchase date and total cost stay).
 """
 
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from typing import Callable
+from zoneinfo import ZoneInfo
 
+PRAGUE = ZoneInfo("Europe/Prague")
 QTY_EPS = 1e-6  # shares; T212 quantities carry ~10 decimals
 
 FEE_LABELS = {
@@ -57,6 +72,13 @@ class TradeRecord:
     currency: str
     executed_at: datetime
     fees: list[tuple[str, float, str]] = field(default_factory=list)  # (kind, amount, currency)
+    isin: str = ""
+    account_id: str = ""
+
+    @property
+    def key(self) -> str:
+        """What counts as 'the same security': the ISIN, else the ticker."""
+        return self.isin or self.ticker
 
 
 @dataclass
@@ -69,6 +91,7 @@ class _Lot:
     unit_price: float
     currency: str
     fees: list[tuple[str, float, str]]
+    account_id: str = ""
 
 
 @dataclass
@@ -79,6 +102,11 @@ class _RawSlice:
     frac_sell: float  # qty / sale quantity
     frac_buy: float  # qty / lot quantity at purchase (after split scaling)
     unit_price: float  # lot price at the moment of the sale (after split scaling)
+
+
+def local_date(dt: datetime) -> date:
+    """Czech calendar day of a naive-UTC timestamp."""
+    return dt.replace(tzinfo=timezone.utc).astimezone(PRAGUE).date()
 
 
 def add_years(d: date, years: int) -> date:
@@ -98,6 +126,10 @@ def fee_label(kind: str) -> str:
     return FEE_LABELS.get(kind, kind)
 
 
+def _kc(x: float) -> str:
+    return f"{x:,.0f}".replace(",", " ") + " Kč"
+
+
 def _r(x: float) -> float:
     return round(x + 0.0, 2)
 
@@ -109,28 +141,33 @@ def match_fifo(trades: list[TradeRecord]) -> tuple[list[_RawSlice], list[dict]]:
     (not enough purchases in the uploaded history).
     """
     lots: dict[str, deque[_Lot]] = defaultdict(deque)
-    pending_split: dict[str, float] = {}
+    pending_split: dict[tuple, float] = {}
     slices: list[_RawSlice] = []
     unmatched: list[dict] = []
 
     for t in sorted(trades, key=lambda t: (t.executed_at, _RANK.get(t.side, 2))):
+        key = t.key
         if t.side == "BUY":
-            lots[t.ticker].append(
-                _Lot(t.ticker, t.id, t.executed_at, t.quantity, t.quantity, t.price, t.currency, list(t.fees))
+            lots[key].append(
+                _Lot(
+                    t.ticker, t.id, t.executed_at, t.quantity, t.quantity, t.price,
+                    t.currency, list(t.fees), t.account_id,
+                )
             )
         elif t.side == "SPLIT_OUT":
-            pending_split[t.ticker] = t.quantity
+            pending_split[(key, t.account_id)] = t.quantity
         elif t.side == "SPLIT_IN":
-            old = pending_split.pop(t.ticker, 0.0)
+            old = pending_split.pop((key, t.account_id), 0.0)
             if old > QTY_EPS:
                 factor = t.quantity / old
-                for lot in lots[t.ticker]:
-                    lot.qty *= factor
-                    lot.orig_qty *= factor
-                    lot.unit_price /= factor
+                for lot in lots[key]:  # every account reports its own split rows
+                    if lot.account_id == t.account_id:
+                        lot.qty *= factor
+                        lot.orig_qty *= factor
+                        lot.unit_price /= factor
         elif t.side == "SELL":
             remaining = t.quantity
-            queue = lots[t.ticker]
+            queue = lots[key]
             while remaining > QTY_EPS and queue:
                 lot = queue[0]
                 q = min(remaining, lot.qty)
@@ -155,6 +192,8 @@ def match_fifo(trades: list[TradeRecord]) -> tuple[list[_RawSlice], list[dict]]:
                         "sold_at": t.executed_at,
                         "quantity": remaining,
                         "sale_id": t.id,
+                        "proceeds_ccy": remaining * t.price,
+                        "currency": t.currency,
                     }
                 )
     return slices, unmatched
@@ -167,19 +206,21 @@ def compute_tax_report(
     date_to: date,
     time_test_years: float = 3.0,
     value_limit: float = 100_000.0,
+    limit_includes_time_test_sales: bool = True,
 ) -> dict:
     raw, unmatched = match_fifo(trades)
 
     years_in_period = set(range(date_from.year, date_to.year + 1))
-    raw = [s for s in raw if s.sale.executed_at.year in years_in_period]
+    raw = [s for s in raw if local_date(s.sale.executed_at).year in years_in_period]
+    unmatched = [u for u in unmatched if local_date(u["sold_at"]).year in years_in_period]
 
     def czk(amount: float, currency: str, on: date) -> float:
         return amount * rate_fn(currency, on)
 
     slices = []
     for s in raw:
-        sold_on = s.sale.executed_at.date()
-        bought_on = s.lot.bought_at.date()
+        sold_on = local_date(s.sale.executed_at)
+        bought_on = local_date(s.lot.bought_at)
 
         proceeds = czk(s.qty * s.sale.price, s.sale.currency, sold_on)
         cost = czk(s.qty * s.unit_price, s.lot.currency, bought_on)
@@ -212,17 +253,40 @@ def compute_tax_report(
         )
 
     # --- yearly value-limit test (whole years, not just the chosen period) ---
-    unmatched_years = {u["sold_at"].year for u in unmatched}
+    unmatched_proceeds: dict[int, float] = defaultdict(float)
+    for u in unmatched:  # sold, but the purchase is not in the history: count it, status unknown
+        d = local_date(u["sold_at"])
+        unmatched_proceeds[d.year] += czk(u["proceeds_ccy"], u["currency"], d)
+
     years = {}
+    warnings = []
     for y in sorted(years_in_period):
         ys = [s for s in slices if s["year"] == y]
-        counted = sum(s["proceeds"] for s in ys if not s["time_test_met"])
+        extra = unmatched_proceeds.get(y, 0.0)
+        total_all = sum(s["proceeds"] for s in ys) + extra
+        total_no_test = sum(s["proceeds"] for s in ys if not s["time_test_met"]) + extra
+        counted = total_all if limit_includes_time_test_sales else total_no_test
         exceeded = counted > value_limit
+        incomplete = extra > 0
+        if (total_all > value_limit) != (total_no_test > value_limit):
+            warnings.append(
+                {
+                    "code": "limit_interpretation",
+                    "message": (
+                        f"Rok {y}: výklad limitu {_kc(value_limit)} se u tebe liší. Započtení všech prodejů "
+                        f"(i osvobozených časovým testem) dává {_kc(total_all)}, jen prodejů bez splněného "
+                        f"časového testu {_kc(total_no_test)}. Výsledek se mění podle toho, který výklad platí – "
+                        "ověř si ho u poradce."
+                    ),
+                }
+            )
         for s in ys:
+            s["uncertain"] = False
             if s["time_test_met"]:
                 s["status"] = "exempt_time_test"
             elif not exceeded:
                 s["status"] = "exempt_value_limit"
+                s["uncertain"] = incomplete  # more sales may be missing from the history
             else:
                 s["status"] = "taxable"
         taxable = [s for s in ys if s["status"] == "taxable"]
@@ -230,14 +294,15 @@ def compute_tax_report(
         expenses = sum(s["cost"] + s["fees"] for s in taxable)
         years[y] = {
             "year": y,
-            "sales_proceeds_total": sum(s["proceeds"] for s in ys),
+            "sales_proceeds_total": total_all,
             "proceeds_counted_for_limit": counted,
+            "unmatched_proceeds": extra,
             "limit_exceeded": exceeded,
             "taxable_income": income,
             "taxable_expenses": expenses,
             "taxable_base_raw": income - expenses,
             "taxable_base": max(0.0, income - expenses),
-            "incomplete_history": y in unmatched_years,
+            "incomplete_history": incomplete,
         }
 
     # --- the chosen period ---
@@ -263,8 +328,7 @@ def compute_tax_report(
     def net_of(status: str) -> float:
         return sum(s["net"] for s in period if s["status"] == status)
 
-    warnings = []
-    missing = [u for u in unmatched if date_from <= u["sold_at"].date() <= date_to]
+    missing = [u for u in unmatched if date_from <= local_date(u["sold_at"]) <= date_to]
     if missing:
         tickers = sorted({u["ticker"] for u in missing})
         shown = ", ".join(tickers[:15]) + (f" a dalších {len(tickers) - 15}" if len(tickers) > 15 else "")
@@ -274,7 +338,7 @@ def compute_tax_report(
                 "message": (
                     f"{len(missing)} prodejů ({len(tickers)} titulů: {shown}) nemá v nahrané historii "
                     "odpovídající nákupy – chybí starší exporty z T212. Tyto kusy v přehledu nejsou, "
-                    "takže hrubý zisk, zdanitelný zisk i test 100 000 Kč jsou neúplné."
+                    "takže hrubý a zdanitelný zisk jsou neúplné. Jejich tržby se do limitu započítávají."
                 ),
             }
         )
@@ -288,6 +352,7 @@ def compute_tax_report(
             "held_days": s["held_days"],
             "time_test_met": s["time_test_met"],
             "status": s["status"],
+            "uncertain": s["uncertain"],
             "proceeds_czk": _r(s["proceeds"]),
             "cost_czk": _r(s["cost"]),
             "fees_czk": _r(s["fees"]),
@@ -304,6 +369,7 @@ def compute_tax_report(
             "value_limit_czk": value_limit,
             "fx_method": "cnb_daily",
             "lot_method": "fifo",
+            "limit_includes_time_test_sales": limit_includes_time_test_sales,
         },
         "summary": {
             "gross_profit_czk": _r(gross),

@@ -121,6 +121,7 @@ export interface TaxSlice {
   held_days: number;
   time_test_met: boolean;
   status: SliceStatus;
+  uncertain: boolean; // exempt by the limit, but the history is incomplete
   proceeds_czk: number;
   cost_czk: number;
   fees_czk: number;
@@ -131,7 +132,8 @@ export interface TaxSlice {
 export interface TaxYear {
   year: number;
   sales_proceeds_total: number;
-  proceeds_counted_for_limit: number; // sales that did not pass the time test
+  proceeds_counted_for_limit: number; // what was added up against the limit
+  unmatched_proceeds: number; // sales whose purchase is missing from the history
   limit_exceeded: boolean;
   taxable_income: number;
   taxable_expenses: number;
@@ -142,7 +144,13 @@ export interface TaxYear {
 
 export interface TaxReportData {
   period: { from: string; to: string };
-  settings: { time_test_years: number; value_limit_czk: number; fx_method: string; lot_method: string };
+  settings: {
+    time_test_years: number;
+    value_limit_czk: number;
+    limit_includes_time_test_sales: boolean;
+    fx_method: string;
+    lot_method: string;
+  };
   summary: {
     gross_profit_czk: number;
     fees_czk: number;
@@ -166,14 +174,20 @@ export async function getTaxReport(params: {
   dateTo: string;
   timeTestYears: number;
   valueLimit: number;
+  limitIncludesTimeTestSales: boolean;
+  signal?: AbortSignal;
 }): Promise<TaxReportData> {
   const q = new URLSearchParams({
     date_from: params.dateFrom,
     date_to: params.dateTo,
     time_test_years: String(params.timeTestYears),
     value_limit: String(params.valueLimit),
+    limit_includes_time_test_sales: String(params.limitIncludesTimeTestSales),
   });
-  const res = await fetch(`${API_BASE_URL}/portfolio/tax/report?${q}`, { cache: "no-store" });
+  const res = await fetch(`${API_BASE_URL}/portfolio/tax/report?${q}`, {
+    cache: "no-store",
+    signal: params.signal,
+  });
   if (!res.ok) {
     let message = `Nepodařilo se načíst daňový přehled: ${res.status}`;
     try {

@@ -5,20 +5,15 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.models.models import Transaction
+from app.models.models import BrokerAccount, BrokerType, Transaction
 from app.models.tax_models import TradeDetail, TransactionFee
 from app.services.fx import FxService, FxUnavailable, parse_cnb_year_txt, store_year
 from app.services.tax_report import TradeRecord, compute_tax_report
 
 router = APIRouter(prefix="/tax", tags=["tax"])
 
-# Injected by tests; the default downloads the CNB yearly file.
-_fx_fetch = None
-
-
 def get_fx_service(db: Session = Depends(get_db)) -> FxService:
-    if _fx_fetch is not None:
-        return FxService(db, fetch=_fx_fetch)
+    # tests replace this via app.dependency_overrides
     return FxService(db)
 
 
@@ -27,17 +22,22 @@ def load_trade_records(db: Session) -> tuple[list[TradeRecord], int]:
     Returns the records plus the number of rows saved before fee details
     were stored (those have no fees in the report)."""
     txs = db.query(Transaction).all()
+    t212_accounts = {
+        a.id for a in db.query(BrokerAccount).filter(BrokerAccount.broker_type == BrokerType.T212)
+    }
     fees_by_tx: dict[str, list[tuple[str, float, str]]] = defaultdict(list)
     for f in db.query(TransactionFee).all():
         fees_by_tx[f.transaction_id].append((f.kind, f.amount, f.currency))
-    detailed = {d.transaction_id for d in db.query(TradeDetail).all()}
+    details = {d.transaction_id: d for d in db.query(TradeDetail).all()}
 
     records = []
     legacy = 0
     for t in txs:
         if t.side not in ("BUY", "SELL", "SPLIT_OUT", "SPLIT_IN"):
             continue
-        if t.id not in detailed and t.side in ("BUY", "SELL"):
+        d = details.get(t.id)
+        # only T212 rows can lack details (other brokers don't store any)
+        if d is None and t.broker_account_id in t212_accounts and t.side in ("BUY", "SELL"):
             legacy += 1
         records.append(
             TradeRecord(
@@ -49,6 +49,8 @@ def load_trade_records(db: Session) -> tuple[list[TradeRecord], int]:
                 currency=t.currency,
                 executed_at=t.executed_at,
                 fees=fees_by_tx.get(t.id, []),
+                isin=(d.isin or "") if d else "",
+                account_id=t.broker_account_id,
             )
         )
     return records, legacy
@@ -60,6 +62,11 @@ def tax_report(
     date_to: date = Query(..., description="Last day of the period (sale date)"),
     time_test_years: float = Query(3.0, ge=0, le=50),
     value_limit: float = Query(100_000.0, ge=0),
+    limit_includes_time_test_sales: bool = Query(
+        True,
+        description="Count also sales exempt by the time test towards the yearly limit "
+        "(strict reading, default) or only the sales that failed it (lenient).",
+    ),
     db: Session = Depends(get_db),
     fx: FxService = Depends(get_fx_service),
 ):
@@ -69,7 +76,8 @@ def tax_report(
     records, legacy = load_trade_records(db)
     try:
         report = compute_tax_report(
-            records, fx.rate, date_from, date_to, time_test_years, value_limit
+            records, fx.rate, date_from, date_to, time_test_years, value_limit,
+            limit_includes_time_test_sales,
         )
     except FxUnavailable as e:
         raise HTTPException(status_code=503, detail=str(e))
@@ -79,9 +87,9 @@ def tax_report(
             {
                 "code": "legacy_rows",
                 "message": (
-                    f"{legacy} obchodů bylo nahráno starší verzí bez poplatků. "
-                    "Smaž je a nahraj CSV znovu, jinak v přehledu chybí jejich poplatky "
-                    "(včetně konverze měn)."
+                    f"{legacy} obchodů z T212 bylo nahráno starší verzí bez poplatků. "
+                    "Nahraj znovu původní CSV exporty – obchody se doplní a nezdvojí. "
+                    "Do té doby v přehledu chybí jejich poplatky (včetně konverze měn)."
                 ),
             }
         )

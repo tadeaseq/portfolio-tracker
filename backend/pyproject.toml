@@ -11,10 +11,10 @@ dependencies = [
     "pydantic",
     "pydantic-settings",
     "python-multipart",
-    "pandas",
     "websockets",
     "python-dotenv",
     "alembic",
+    "tzdata",  # zoneinfo data for Europe/Prague on systems without a tz database
     "ruff"
 ]
 
@@ -24,3 +24,9 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["app"]
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "httpx",
+]

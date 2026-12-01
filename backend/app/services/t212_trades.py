@@ -43,10 +43,10 @@ class ParsedTrade:
     fees: list[tuple[str, float, str]] = field(default_factory=list)  # (kind, amount, currency)
 
     @property
-    def fee_total(self) -> float:
-        """Sum of the fee amounts as-is. Currencies may be mixed, so this is
-        only informational; the per-fee rows are what the tax report uses."""
-        return sum(a for _, a, _ in self.fees)
+    def fee_in_price_ccy(self) -> float:
+        """Fees that are in the same currency as the price. Other currencies
+        are never added to it (the per-fee rows keep everything exactly)."""
+        return sum(a for _, a, c in self.fees if c == self.currency)
 
 
 def _side_of(action: str) -> str | None:

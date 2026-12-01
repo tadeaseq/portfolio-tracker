@@ -27,8 +27,10 @@ def _uuid() -> str:
 class TradeDetail(Base):
     __tablename__ = "trade_details"
 
-    transaction_id = Column(UUID(as_uuid=False), ForeignKey("transactions.id"), primary_key=True)
-    external_id = Column(String, nullable=False, index=True)  # T212 "ID" column
+    transaction_id = Column(
+        UUID(as_uuid=False), ForeignKey("transactions.id", ondelete="CASCADE"), primary_key=True
+    )
+    external_id = Column(String, nullable=True, index=True)  # T212 "ID" column (None if the export has none)
     isin = Column(String, nullable=True)
 
 
@@ -36,7 +38,12 @@ class TransactionFee(Base):
     __tablename__ = "transaction_fees"
 
     id = Column(UUID(as_uuid=False), primary_key=True, default=_uuid)
-    transaction_id = Column(UUID(as_uuid=False), ForeignKey("transactions.id"), nullable=False, index=True)
+    transaction_id = Column(
+        UUID(as_uuid=False),
+        ForeignKey("transactions.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
     kind = Column(String, nullable=False)  # the CSV column name, e.g. "Currency conversion fee"
     amount = Column(Float, nullable=False)
     currency = Column(String, nullable=False)

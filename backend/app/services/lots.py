@@ -25,38 +25,47 @@ class Lot:
     price: float
     currency: str
     bought_at: datetime
+    account_id: str = ""  # broker account the shares were bought in
 
 
-def compute_open_lots(transactions: list, method: LotMethod) -> list[Lot]:
+def compute_open_lots(transactions: list, method: LotMethod, key=None) -> list[Lot]:
     """
     `transactions` must be objects/rows with: ticker, side ("BUY"/"SELL", plus
     "SPLIT_OUT"/"SPLIT_IN" for a stock split, which rescales the open lots),
-    quantity, price, currency, executed_at - already scoped to ONE broker
-    account (lots shouldn't be matched across different brokers).
+    quantity, price, currency, executed_at and optionally broker_account_id.
+
+    Shares are matched per security across ALL the given accounts (that is
+    also how the tax report matches them, so both screens agree); each lot
+    remembers the account it was bought in. `key(tx)` says what counts as the
+    same security - pass an ISIN-based key; the default is the ticker.
 
     FIFO consumes the oldest open lot first on a sell; LIFO consumes the
     most recently opened lot first. Each lot keeps its own original
     `bought_at`, even if it's partially consumed by a later sell.
     """
+    key = key or (lambda t: t.ticker)
     by_ticker: dict[str, list[Lot]] = {}
-    pending_split: dict[str, float] = {}
+    pending_split: dict[tuple, float] = {}
     rank = {"SPLIT_OUT": 0, "SPLIT_IN": 1, "BUY": 2, "SELL": 3}
 
     for tx in sorted(transactions, key=lambda t: (t.executed_at, rank.get(t.side, 2))):
-        lots = by_ticker.setdefault(tx.ticker, [])
+        k = key(tx)
+        account = getattr(tx, "broker_account_id", "") or ""
+        lots = by_ticker.setdefault(k, [])
         if tx.side == "SPLIT_OUT":
-            pending_split[tx.ticker] = tx.quantity
+            pending_split[(k, account)] = tx.quantity
             continue
         if tx.side == "SPLIT_IN":
-            old = pending_split.pop(tx.ticker, 0.0)
+            old = pending_split.pop((k, account), 0.0)
             if old > 1e-9:
                 factor = tx.quantity / old
-                for lot in lots:  # same holding, more/fewer shares: date is kept
-                    lot.quantity *= factor
-                    lot.price /= factor
+                for lot in lots:  # each account reports its own split rows
+                    if lot.account_id == account:  # same holding: date is kept
+                        lot.quantity *= factor
+                        lot.price /= factor
             continue
         if tx.side == "BUY":
-            lots.append(Lot(tx.ticker, tx.quantity, tx.price, tx.currency, tx.executed_at))
+            lots.append(Lot(tx.ticker, tx.quantity, tx.price, tx.currency, tx.executed_at, account))
             continue
 
         # SELL - consume open lots per the chosen method

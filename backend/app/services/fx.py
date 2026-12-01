@@ -20,6 +20,7 @@ import urllib.request
 from bisect import bisect_right
 from datetime import date, datetime, timedelta
 
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.models.tax_models import FxRate, FxYearLoaded
@@ -33,6 +34,9 @@ CNB_YEAR_URLS = [
     "kurzy-devizoveho-trhu/rok.txt?rok={year}",
 ]
 REFRESH_AFTER = timedelta(hours=12)
+# The CNB skips at most a few days (weekend + holidays). An older rate than this
+# means the stored data is incomplete, so fail loudly instead of silently using it.
+MAX_RATE_AGE = timedelta(days=7)
 
 
 class FxUnavailable(Exception):
@@ -131,6 +135,10 @@ def fetch_year_text(year: int) -> str:
 def store_year(db: Session, year: int, rows: list[tuple[date, str, float]]) -> None:
     """Replace everything stored for `year` with `rows`."""
     start, end = date(year, 1, 1), date(year, 12, 31)
+    if db.bind is not None and db.bind.dialect.name == "postgresql":
+        # two requests loading the same year must not insert the same rows at once;
+        # the lock is released by the commit below
+        db.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": 7_300_000 + year})
     db.query(FxRate).filter(FxRate.rate_date >= start, FxRate.rate_date <= end).delete()
     for d, code, rate in rows:
         if start <= d <= end:
@@ -158,11 +166,14 @@ class FxService:
     # -- loading
     def _needs_download(self, year: int, wanted: date) -> bool:
         marker = self.db.get(FxYearLoaded, str(year))
-        if marker is None:
+        if marker is None or marker.max_date is None:
             return True
-        if year >= self.today.year and marker.max_date is not None and wanted > marker.max_date:
-            return datetime.utcnow() - (marker.loaded_at or datetime.min) > REFRESH_AFTER
-        return False
+        if wanted <= marker.max_date:
+            return False  # already covered
+        if marker.loaded_at and marker.loaded_at.date() > date(year, 12, 31):
+            return False  # downloaded after the year ended -> the year is complete
+        # the year was loaded while it was still running (or before the date existed)
+        return datetime.utcnow() - (marker.loaded_at or datetime.min) > REFRESH_AFTER
 
     def _ensure_year(self, year: int, wanted: date) -> None:
         if self._needs_download(year, wanted):
@@ -189,7 +200,15 @@ class FxService:
     def _lookup(self, code: str, d: date) -> float | None:
         dates, rates = self._series.get(code, ([], []))
         i = bisect_right(dates, d) - 1
-        return rates[i] if i >= 0 else None
+        if i < 0:
+            return None
+        if d - dates[i] > MAX_RATE_AGE:
+            raise FxUnavailable(
+                f"Nejnovější kurz ČNB pro {code} k datu {d.isoformat()} je z {dates[i].isoformat()} "
+                "– roční soubor kurzů je pravděpodobně neúplný. Nahraj aktuální soubor "
+                "(POST /portfolio/tax/fx/upload)."
+            )
+        return rates[i]
 
     # -- public
     def rate(self, currency: str, d: date) -> float:

@@ -14,6 +14,11 @@ const czk = (n: number) =>
 
 const signClass = (n: number) => (n > 0 ? "text-gain" : n < 0 ? "text-loss" : "text-ink");
 
+function parseNumber(text: string): number | null {
+  const n = Number(text.replace(",", "."));
+  return text.trim() !== "" && Number.isFinite(n) && n >= 0 ? n : null;
+}
+
 const iso = (d: Date) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
@@ -21,40 +26,55 @@ export default function TaxReport({ refreshKey = 0 }: { refreshKey?: number }) {
   const thisYear = new Date().getFullYear();
   const [dateFrom, setDateFrom] = useState(`${thisYear}-01-01`);
   const [dateTo, setDateTo] = useState(`${thisYear}-12-31`);
-  const [timeTestYears, setTimeTestYears] = useState(3);
-  const [valueLimit, setValueLimit] = useState(100000);
+  // the inputs hold what is typed; the request only goes out for a valid number
+  const [timeTestText, setTimeTestText] = useState("3");
+  const [limitText, setLimitText] = useState("100000");
+  const [strictLimit, setStrictLimit] = useState(true);
   const [report, setReport] = useState<TaxReportData | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showSlices, setShowSlices] = useState(false);
 
   const years = useMemo(() => [thisYear, thisYear - 1, thisYear - 2, thisYear - 3], [thisYear]);
+  const timeTestYears = parseNumber(timeTestText);
+  const valueLimit = parseNumber(limitText);
   const valid = dateFrom !== "" && dateTo !== "" && dateFrom <= dateTo;
+  const ready = valid && timeTestYears !== null && valueLimit !== null;
 
   useEffect(() => {
-    if (!valid) return;
-    let cancelled = false;
-    setLoading(true);
-    getTaxReport({ dateFrom, dateTo, timeTestYears, valueLimit })
-      .then((data) => {
-        if (!cancelled) {
+    if (!ready || timeTestYears === null || valueLimit === null) {
+      setLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    // wait for the typing to stop; a request that is already running is aborted
+    const timer = setTimeout(() => {
+      setLoading(true);
+      getTaxReport({
+        dateFrom,
+        dateTo,
+        timeTestYears,
+        valueLimit,
+        limitIncludesTimeTestSales: strictLimit,
+        signal: controller.signal,
+      })
+        .then((data) => {
           setReport(data);
           setError(null);
-        }
-      })
-      .catch((e: Error) => {
-        if (!cancelled) {
+          setLoading(false);
+        })
+        .catch((e: Error) => {
+          if (e.name === "AbortError") return; // superseded by a newer request
           setReport(null);
           setError(e.message);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
+          setLoading(false);
+        });
+    }, 300);
     return () => {
-      cancelled = true;
+      clearTimeout(timer);
+      controller.abort();
     };
-  }, [dateFrom, dateTo, timeTestYears, valueLimit, valid, refreshKey]);
+  }, [dateFrom, dateTo, timeTestYears, valueLimit, strictLimit, ready, refreshKey]);
 
   function pickYear(y: number) {
     setDateFrom(`${y}-01-01`);
@@ -118,8 +138,8 @@ export default function TaxReport({ refreshKey = 0 }: { refreshKey?: number }) {
             type="number"
             min={0}
             step={0.5}
-            value={timeTestYears}
-            onChange={(e) => setTimeTestYears(Math.max(0, Number(e.target.value) || 0))}
+            value={timeTestText}
+            onChange={(e) => setTimeTestText(e.target.value)}
             className="font-mono text-[0.82rem] bg-paper border border-line px-2 py-1.5 w-24 text-ink"
           />
         </label>
@@ -129,14 +149,30 @@ export default function TaxReport({ refreshKey = 0 }: { refreshKey?: number }) {
             type="number"
             min={0}
             step={10000}
-            value={valueLimit}
-            onChange={(e) => setValueLimit(Math.max(0, Number(e.target.value) || 0))}
+            value={limitText}
+            onChange={(e) => setLimitText(e.target.value)}
             className="font-mono text-[0.82rem] bg-paper border border-line px-2 py-1.5 w-32 text-ink"
           />
         </label>
       </div>
 
+      <label className="flex items-start gap-2 text-[0.78rem] text-ink-soft mb-4 max-w-[80ch]">
+        <input
+          type="checkbox"
+          checked={strictLimit}
+          onChange={(e) => setStrictLimit(e.target.checked)}
+          className="mt-0.5"
+        />
+        <span>
+          Do limitu započítat i prodeje osvobozené časovým testem (přísnější výklad, doporučeno). Bez zaškrtnutí se
+          sčítají jen prodeje, které časový test nesplnily.
+        </span>
+      </label>
+
       {!valid && <p className="text-[0.82rem] text-loss">Konec období musí být po jeho začátku.</p>}
+      {(timeTestYears === null || valueLimit === null) && (
+        <p className="text-[0.82rem] text-loss">Časový test i limit musí být nezáporné číslo.</p>
+      )}
       {loading && <p className="text-[0.82rem] text-ink-soft">Počítám…</p>}
       {error && <p className="text-[0.82rem] text-loss">{error}</p>}
 
@@ -190,7 +226,7 @@ export default function TaxReport({ refreshKey = 0 }: { refreshKey?: number }) {
               <table className="w-full text-[0.84rem] border-collapse">
                 <thead>
                   <tr>
-                    {["Rok", "Tržby celkem", "Tržby bez časového testu", "Limit", "Zdanitelný základ"].map((l) => (
+                    {["Rok", "Tržby celkem", "Započteno do limitu", "Limit", "Zdanitelný základ"].map((l) => (
                       <th key={l} className="text-left font-medium text-ink-soft text-xs pb-2 px-3 border-b border-ink whitespace-nowrap">
                         {l}
                       </th>
@@ -262,7 +298,10 @@ export default function TaxReport({ refreshKey = 0 }: { refreshKey?: number }) {
                       <td className={`py-1.5 px-3 border-b border-line font-mono text-right ${signClass(r.net_czk)}`}>
                         {czk(r.net_czk)}
                       </td>
-                      <td className="py-1.5 px-3 border-b border-line whitespace-nowrap">{STATUS_LABEL[r.status]}</td>
+                      <td className="py-1.5 px-3 border-b border-line whitespace-nowrap">
+                        {STATUS_LABEL[r.status]}
+                        {r.uncertain && <span className="text-loss" title="Chybí část historie – může se změnit"> ?</span>}
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -271,9 +310,10 @@ export default function TaxReport({ refreshKey = 0 }: { refreshKey?: number }) {
           )}
 
           <p className="text-[0.74rem] text-ink-soft mt-4 mb-0 max-w-[80ch]">
-            Zjednodušení: časový test = prodej po třetím výročí nákupu; limit se počítá z tržeb prodejů, které časový
-            test nesplnily, za celý kalendářní rok. Zdanitelný základ za rok nejde pod nulu. Poplatky brokera a konverze
-            se berou jako výdaj, kurz je denní kurz ČNB (ne kurz brokera).
+            Zjednodušení: časový test = prodej po třetím výročí nákupu (české datum). Nákupy a prodeje se páruje metodou
+            FIFO napříč brokery podle ISIN; zákon konkrétní metodu nepředepisuje, FIFO je běžná praxe. Limit se počítá za
+            celý kalendářní rok, výklad (co se do něj sčítá) je sporný a lze ho přepnout výše. Zdanitelný základ za rok
+            nejde pod nulu. Poplatky brokera a konverze se berou jako výdaj, kurz je denní kurz ČNB (ne kurz brokera).
           </p>
         </>
       )}
