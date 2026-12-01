@@ -8,6 +8,7 @@ import BrokerNav from "./BrokerNav";
 import ChartPanel from "./ChartPanel";
 import PortfolioTable from "./PortfolioTable";
 import TaxLotsTable from "./TaxLotsTable";
+import TaxReport from "./TaxReport";
 import UploadPanel from "./UploadPanel";
 
 export default function PortfolioDashboard({ positions }: { positions: Position[] }) {
@@ -66,6 +67,8 @@ export default function PortfolioDashboard({ positions }: { positions: Position[
       </div>
 
       <TaxLotsTable brokerFilter={activeBroker} refreshKey={refreshKey} />
+
+      <TaxReport refreshKey={refreshKey} />
     </div>
   );
 }

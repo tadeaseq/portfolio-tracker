@@ -29,7 +29,8 @@ class Lot:
 
 def compute_open_lots(transactions: list, method: LotMethod) -> list[Lot]:
     """
-    `transactions` must be objects/rows with: ticker, side ("BUY"/"SELL"),
+    `transactions` must be objects/rows with: ticker, side ("BUY"/"SELL", plus
+    "SPLIT_OUT"/"SPLIT_IN" for a stock split, which rescales the open lots),
     quantity, price, currency, executed_at - already scoped to ONE broker
     account (lots shouldn't be matched across different brokers).
 
@@ -38,9 +39,22 @@ def compute_open_lots(transactions: list, method: LotMethod) -> list[Lot]:
     `bought_at`, even if it's partially consumed by a later sell.
     """
     by_ticker: dict[str, list[Lot]] = {}
+    pending_split: dict[str, float] = {}
+    rank = {"SPLIT_OUT": 0, "SPLIT_IN": 1, "BUY": 2, "SELL": 3}
 
-    for tx in sorted(transactions, key=lambda t: t.executed_at):
+    for tx in sorted(transactions, key=lambda t: (t.executed_at, rank.get(t.side, 2))):
         lots = by_ticker.setdefault(tx.ticker, [])
+        if tx.side == "SPLIT_OUT":
+            pending_split[tx.ticker] = tx.quantity
+            continue
+        if tx.side == "SPLIT_IN":
+            old = pending_split.pop(tx.ticker, 0.0)
+            if old > 1e-9:
+                factor = tx.quantity / old
+                for lot in lots:  # same holding, more/fewer shares: date is kept
+                    lot.quantity *= factor
+                    lot.price /= factor
+            continue
         if tx.side == "BUY":
             lots.append(Lot(tx.ticker, tx.quantity, tx.price, tx.currency, tx.executed_at))
             continue

@@ -39,9 +39,18 @@ export interface BrokerAccount {
   display_name: string | null;
 }
 
+export interface UploadFileReport {
+  filename: string;
+  transactions: number; // rows parsed from this file
+  added: number; // new trades stored
+  duplicates: number; // already stored (or repeated in an earlier file) - skipped
+}
+
 export interface UploadResult {
-  imported_transactions: number;
+  imported_transactions: number; // total new trades across all files
+  duplicates_skipped: number;
   positions: number;
+  files: UploadFileReport[];
 }
 
 export type LotMethod = "fifo" | "lifo";
@@ -78,9 +87,9 @@ export async function getLots(method: LotMethod): Promise<Lot[]> {
   return res.json();
 }
 
-export async function uploadT212Csv(brokerAccountId: string, file: File): Promise<UploadResult> {
+export async function uploadT212Csv(brokerAccountId: string, files: File[]): Promise<UploadResult> {
   const formData = new FormData();
-  formData.append("file", file);
+  files.forEach((f) => formData.append("file", f)); // same field repeated = several files
 
   const res = await fetch(
     `${API_BASE_URL}/portfolio/upload/t212?broker_account_id=${encodeURIComponent(brokerAccountId)}`,
@@ -89,6 +98,84 @@ export async function uploadT212Csv(brokerAccountId: string, file: File): Promis
   if (!res.ok) {
     // surface the backend's explanation (e.g. "CSV is missing expected columns")
     let message = `Upload failed: ${res.status}`;
+    try {
+      const body = await res.json();
+      if (typeof body?.detail === "string") message = body.detail;
+    } catch {
+      /* keep the generic message */
+    }
+    throw new Error(message);
+  }
+  return res.json();
+}
+
+// ---- tax report -----------------------------------------------------------
+
+export type SliceStatus = "exempt_time_test" | "exempt_value_limit" | "taxable";
+
+export interface TaxSlice {
+  sold_on: string; // YYYY-MM-DD
+  ticker: string;
+  quantity: number;
+  bought_on: string;
+  held_days: number;
+  time_test_met: boolean;
+  status: SliceStatus;
+  proceeds_czk: number;
+  cost_czk: number;
+  fees_czk: number;
+  gross_czk: number;
+  net_czk: number;
+}
+
+export interface TaxYear {
+  year: number;
+  sales_proceeds_total: number;
+  proceeds_counted_for_limit: number; // sales that did not pass the time test
+  limit_exceeded: boolean;
+  taxable_income: number;
+  taxable_expenses: number;
+  taxable_base_raw: number;
+  taxable_base: number;
+  incomplete_history: boolean;
+}
+
+export interface TaxReportData {
+  period: { from: string; to: string };
+  settings: { time_test_years: number; value_limit_czk: number; fx_method: string; lot_method: string };
+  summary: {
+    gross_profit_czk: number;
+    fees_czk: number;
+    fee_breakdown: { kind: string; label: string; amount_czk: number }[];
+    net_profit_czk: number;
+    taxable_profit_czk: number;
+    taxable_result_raw_czk: number;
+    exempt_time_test_net_czk: number;
+    exempt_value_limit_net_czk: number;
+    proceeds_czk: number;
+    sales_count: number;
+    slice_count: number;
+  };
+  years: TaxYear[];
+  slices: TaxSlice[];
+  warnings: { code: string; message: string }[];
+}
+
+export async function getTaxReport(params: {
+  dateFrom: string;
+  dateTo: string;
+  timeTestYears: number;
+  valueLimit: number;
+}): Promise<TaxReportData> {
+  const q = new URLSearchParams({
+    date_from: params.dateFrom,
+    date_to: params.dateTo,
+    time_test_years: String(params.timeTestYears),
+    value_limit: String(params.valueLimit),
+  });
+  const res = await fetch(`${API_BASE_URL}/portfolio/tax/report?${q}`, { cache: "no-store" });
+  if (!res.ok) {
+    let message = `Nepodařilo se načíst daňový přehled: ${res.status}`;
     try {
       const body = await res.json();
       if (typeof body?.detail === "string") message = body.detail;
