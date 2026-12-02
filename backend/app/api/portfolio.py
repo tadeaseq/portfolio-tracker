@@ -1,12 +1,13 @@
 import os
 import shutil
 import tempfile
+from collections import Counter
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.models.models import BrokerAccount, BrokerType, Position, Transaction
+from app.models.models import BrokerAccount, BrokerType, Position, Transaction, gen_uuid
 from app.models.schemas import (
     BrokerAccountOut,
     LotOut,
@@ -14,10 +15,14 @@ from app.models.schemas import (
     PositionOut,
     TransactionOut,
 )
+from app.api.tax import router as tax_router
+from app.models.tax_models import TradeDetail, TransactionFee
 from app.services.lots import LotMethod, compute_open_lots
-from app.services.t212_parser import parse_t212_csv, positions_from_transactions
+from app.services.securities import infer_isins
+from app.services.t212_trades import ParsedTrade, parse_t212_trades, positions_from_trades
 
 router = APIRouter(prefix="/portfolio", tags=["portfolio"])
+router.include_router(tax_router)
 
 
 @router.get("", response_model=PortfolioSummary)
@@ -48,7 +53,12 @@ def get_transactions(db: Session = Depends(get_db)):
     Raw buy/sell history across all broker accounts, newest first.
     Used by the frontend to plot buy markers on the value chart.
     """
-    txs = db.query(Transaction).order_by(Transaction.executed_at.desc()).all()
+    txs = (
+        db.query(Transaction)
+        .filter(Transaction.side.in_(("BUY", "SELL")))  # split rows are bookkeeping only
+        .order_by(Transaction.executed_at.desc())
+        .all()
+    )
     return [
         TransactionOut(
             ticker=t.ticker,
@@ -71,32 +81,37 @@ def get_lots(
 ):
     """
     Still-open purchase lots, broken out by original buy date, computed by
-    matching each broker account's buy/sell history with FIFO or LIFO.
+    matching the buy/sell history of each security (across all broker accounts)
+    with FIFO or LIFO. Each lot is labelled with the broker it was bought at.
 
     This powers the holding-period table: knowing WHEN each remaining
     share was bought (not just the weighted average) is what a time-based
     tax exemption test needs.
     """
     accounts = {a.id: a for a in db.query(BrokerAccount).all()}
-    txs_by_account: dict[str, list[Transaction]] = {}
-    for tx in db.query(Transaction).all():
-        txs_by_account.setdefault(tx.broker_account_id, []).append(tx)
+    txs = db.query(Transaction).all()
+    t212_accounts = {a.id for a in accounts.values() if a.broker_type == BrokerType.T212}
+    details = {d.transaction_id: d for d in db.query(TradeDetail)}
+    isin_of = infer_isins(txs, details, t212_accounts)
+
+    # same security = same ISIN (falls back to the ticker for rows without one),
+    # matched across all accounts - the same way the tax report does it
+    def security(tx) -> str:
+        return isin_of.get(tx.id) or tx.ticker
 
     out: list[LotOut] = []
-    for account_id, txs in txs_by_account.items():
-        account = accounts.get(account_id)
-        broker_label = account.broker_type.value if account else "?"
-        for lot in compute_open_lots(txs, method):
-            out.append(
-                LotOut(
-                    ticker=lot.ticker,
-                    broker=broker_label,
-                    quantity=lot.quantity,
-                    buy_price=lot.price,
-                    currency=lot.currency,
-                    bought_at=lot.bought_at,
-                )
+    for lot in compute_open_lots(txs, method, key=security):
+        account = accounts.get(lot.account_id)
+        out.append(
+            LotOut(
+                ticker=lot.ticker,
+                broker=account.broker_type.value if account else "?",
+                quantity=lot.quantity,
+                buy_price=lot.price,
+                currency=lot.currency,
+                bought_at=lot.bought_at,
             )
+        )
     return out
 
 
@@ -110,15 +125,46 @@ def get_accounts(db: Session = Depends(get_db)):
     ]
 
 
+def _tx_key(tx) -> tuple:
+    """
+    Identity of a trade, used to spot duplicates across files and against
+    what is already stored. Works on both parsed rows and stored Transaction
+    rows (they share attribute names). Time is compared to the second and
+    timezone info is dropped, which is also what the DB column keeps.
+    """
+    return (
+        tx.ticker,
+        tx.side,
+        tx.executed_at.replace(microsecond=0, tzinfo=None),
+        round(float(tx.quantity), 8),
+        round(float(tx.price), 8),
+    )
+
+
+def _dedupe_key(tx, external_id: str) -> tuple:
+    """A trade's identity: the broker's own ID when there is one, otherwise its content."""
+    return ("id", external_id) if external_id else ("content", _tx_key(tx))
+
+
 @router.post("/upload/t212")
 async def upload_t212_csv(
     broker_account_id: str,
-    file: UploadFile = File(...),
+    file: list[UploadFile] = File(..., description="One or more Trading212 CSV exports"),
     db: Session = Depends(get_db),
 ):
     """
-    Upload a Trading212 transaction export CSV. Replaces this account's
-    stored transactions with the file's, and recomputes its positions.
+    Upload one or more Trading212 export CSVs (T212 caps the export size, so
+    a long history usually comes in several files).
+
+    - Every file is parsed first; if any file is bad, nothing is imported.
+    - A trade is recognised by T212's own trade ID, so overlapping exports are
+      safe and uploading the same file twice changes nothing. (Rows without an
+      ID fall back to comparing ticker/side/time/quantity/price.)
+    - Trades stored by an older version of the app (no ID, no fee details) are
+      matched by content and upgraded in place instead of being duplicated.
+    - Each trade keeps all its fees by type and currency (currency conversion,
+      stamp duty, French FTT...), which the tax report needs.
+    - Positions are then recomputed from the account's full merged history.
     """
     account = (
         db.query(BrokerAccount).filter(BrokerAccount.id == broker_account_id).first()
@@ -130,42 +176,117 @@ async def upload_t212_csv(
             status_code=400, detail="This broker account is not a T212 account"
         )
 
-    with tempfile.NamedTemporaryFile(delete=False, suffix=".csv") as tmp:
-        shutil.copyfileobj(file.file, tmp)
-        tmp_path = tmp.name
+    # 1) parse everything up front
+    parsed: list[tuple[str, list[ParsedTrade]]] = []
+    for upload in file:
+        name = upload.filename or "upload.csv"
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".csv") as tmp:
+            shutil.copyfileobj(upload.file, tmp)
+            tmp_path = tmp.name
+        try:
+            parsed.append((name, parse_t212_trades(tmp_path)))
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=f"{name}: {e}")
+        finally:
+            os.unlink(tmp_path)
 
-    try:
-        transactions = parse_t212_csv(tmp_path)
-    except ValueError as e:
-        raise HTTPException(status_code=422, detail=str(e))
-    finally:
-        os.unlink(tmp_path)
+    # 2) what is already stored for this account
+    existing = (
+        db.query(Transaction).filter(Transaction.broker_account_id == broker_account_id).all()
+    )
+    details = {
+        d.transaction_id: d
+        for d in db.query(TradeDetail)
+        .join(Transaction, Transaction.id == TradeDetail.transaction_id)
+        .filter(Transaction.broker_account_id == broker_account_id)
+    }
+    known_ids = {d.external_id for d in details.values() if d.external_id}
+    legacy = Counter()  # content key -> stored rows without details, still available to adopt
+    legacy_rows: dict[tuple, list[Transaction]] = {}
+    have_content = Counter()  # for rows that arrive without any ID
+    for t in existing:
+        k = _tx_key(t)
+        if t.id in details:
+            have_content[k] += 1
+        else:
+            legacy[k] += 1
+            legacy_rows.setdefault(k, []).append(t)
 
-    # The uploaded file is treated as this account's COMPLETE history, so it
-    # replaces what was imported before. (Appending would duplicate every
-    # trade when the same file is uploaded twice.) Parsing already succeeded
-    # above, so a bad file never wipes existing data.
-    db.query(Transaction).filter(Transaction.broker_account_id == broker_account_id).delete()
-
-    # store raw transactions
-    for tx in transactions:
+    def add_details(tx_id: str, tr: ParsedTrade) -> None:
+        # always written (also without an ID): it marks the row as "has fee details"
         db.add(
-            Transaction(
-                broker_account_id=broker_account_id,
-                ticker=tx.ticker,
-                side=tx.side,
-                quantity=tx.quantity,
-                price=tx.price,
-                currency=tx.currency,
-                fee=tx.fee,
-                executed_at=tx.executed_at,
+            TradeDetail(
+                transaction_id=tx_id,
+                external_id=tr.external_id or None,
+                isin=tr.isin or None,
             )
         )
+        for kind, amount, ccy in tr.fees:
+            db.add(TransactionFee(transaction_id=tx_id, kind=kind, amount=amount, currency=ccy))
 
-    # recompute current positions from the full transaction history
-    computed = positions_from_transactions(transactions)
+    reports = []
+    total_added = 0
+    total_dupes = 0
+    for name, trades in parsed:
+        added = 0
+        # content-keyed trades (no ID): how many copies are still missing
+        wanted = Counter(_tx_key(t) for t in trades if not t.external_id)
+        allowance = {k: max(0, n - have_content[k] - legacy[k]) for k, n in wanted.items()}
 
-    # wipe old positions for this account and replace with recomputed ones
+        for tr in trades:
+            k = _tx_key(tr)
+            if tr.external_id:
+                if tr.external_id in known_ids:
+                    continue
+                if legacy[k] > 0:  # same trade stored by the old version: upgrade it
+                    row = legacy_rows[k].pop()
+                    legacy[k] -= 1
+                    have_content[k] += 1
+                    known_ids.add(tr.external_id)
+                    add_details(row.id, tr)
+                    continue
+                known_ids.add(tr.external_id)
+            else:
+                if legacy[k] > 0:  # also without an ID: upgrade the old row
+                    row = legacy_rows[k].pop()
+                    legacy[k] -= 1
+                    have_content[k] += 1
+                    add_details(row.id, tr)
+                    continue
+                if allowance[k] <= 0:
+                    continue
+                allowance[k] -= 1
+
+            row = Transaction(
+                id=gen_uuid(),
+                broker_account_id=broker_account_id,
+                ticker=tr.ticker,
+                side=tr.side,
+                quantity=tr.quantity,
+                price=tr.price,
+                currency=tr.currency,
+                fee=tr.fee_in_price_ccy,
+                executed_at=tr.executed_at,
+            )
+            db.add(row)
+            add_details(row.id, tr)
+            have_content[k] += 1  # a later file of this upload may repeat it
+            added += 1
+
+        dupes = len(trades) - added
+        total_added += added
+        total_dupes += dupes
+        reports.append(
+            {"filename": name, "transactions": len(trades), "added": added, "duplicates": dupes}
+        )
+
+    # 3) recompute positions from the account's full history
+    db.flush()  # the session has autoflush off, so push the new rows first
+    all_txs = (
+        db.query(Transaction).filter(Transaction.broker_account_id == broker_account_id).all()
+    )
+    computed = positions_from_trades(all_txs)
+
     db.query(Position).filter(Position.broker_account_id == broker_account_id).delete()
     for ticker, pos in computed.items():
         db.add(
@@ -180,4 +301,9 @@ async def upload_t212_csv(
 
     db.commit()
 
-    return {"imported_transactions": len(transactions), "positions": len(computed)}
+    return {
+        "imported_transactions": total_added,
+        "duplicates_skipped": total_dupes,
+        "positions": len(computed),
+        "files": reports,
+    }

@@ -3,12 +3,18 @@
 import { useEffect, useRef, useState } from "react";
 import { getBrokerAccounts, uploadT212Csv, type BrokerAccount } from "@/lib/api";
 
+interface Status {
+  kind: "ok" | "err";
+  text: string;
+  details?: string[];
+}
+
 export default function UploadPanel({ onUploaded }: { onUploaded: () => void }) {
   const [accounts, setAccounts] = useState<BrokerAccount[]>([]);
   const [accountId, setAccountId] = useState("");
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const [status, setStatus] = useState<Status | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -22,18 +28,26 @@ export default function UploadPanel({ onUploaded }: { onUploaded: () => void }) 
       .finally(() => setLoaded(true));
   }, []);
 
-  async function handleFile(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    e.target.value = ""; // lets you pick the same file again later
-    if (!file || !accountId) return;
+  async function handleFiles(e: React.ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(e.target.files ?? []);
+    e.target.value = ""; // lets you pick the same files again later
+    if (files.length === 0 || !accountId) return;
 
     setBusy(true);
     setStatus(null);
     try {
-      const res = await uploadT212Csv(accountId, file);
+      const res = await uploadT212Csv(accountId, files);
+      const dupes = res.duplicates_skipped;
       setStatus({
         kind: "ok",
-        text: `Imported ${res.imported_transactions} trades → ${res.positions} open positions.`,
+        text:
+          `Added ${res.imported_transactions} new trade${res.imported_transactions === 1 ? "" : "s"}` +
+          (dupes > 0 ? `, skipped ${dupes} duplicate${dupes === 1 ? "" : "s"}` : "") +
+          ` → ${res.positions} open positions.`,
+        details:
+          res.files.length > 1
+            ? res.files.map((f) => `${f.filename}: +${f.added}${f.duplicates > 0 ? `, ${f.duplicates} dup.` : ""}`)
+            : undefined,
       });
       onUploaded();
     } catch (err) {
@@ -76,20 +90,36 @@ export default function UploadPanel({ onUploaded }: { onUploaded: () => void }) 
             disabled={busy || !accountId}
             className="w-full text-[0.82rem] px-3 py-2 border border-ink bg-paper-raised hover:bg-gold-soft hover:border-gold disabled:opacity-50 disabled:cursor-wait"
           >
-            {busy ? "Importing…" : "Upload T212 export (.csv)"}
+            {busy ? "Importing…" : "Upload T212 exports (.csv)"}
           </button>
-          <input ref={inputRef} type="file" accept=".csv,text/csv" onChange={handleFile} className="hidden" />
+          <input
+            ref={inputRef}
+            type="file"
+            accept=".csv,text/csv"
+            multiple
+            onChange={handleFiles}
+            className="hidden"
+          />
           <p className="text-[0.74rem] text-ink-soft mt-2 leading-snug">
-            The file replaces everything previously imported into this account, so upload your full history
-            in one file.
+            Select several files at once. Trades that are already imported are skipped, so overlapping
+            exports are safe.
           </p>
         </>
       )}
 
       {status && (
-        <p className={`text-[0.78rem] mt-2 font-mono ${status.kind === "ok" ? "text-gain" : "text-loss"}`}>
-          {status.text}
-        </p>
+        <div className={`mt-2 font-mono ${status.kind === "ok" ? "text-gain" : "text-loss"}`}>
+          <p className="text-[0.78rem] m-0">{status.text}</p>
+          {status.details && (
+            <ul className="text-[0.72rem] text-ink-soft list-none p-0 mt-1.5 mb-0 space-y-0.5">
+              {status.details.map((d) => (
+                <li key={d} className="break-all">
+                  {d}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
       )}
     </div>
   );
