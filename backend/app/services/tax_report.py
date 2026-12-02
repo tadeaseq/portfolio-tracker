@@ -34,9 +34,17 @@ Rules used (simplified; not tax advice - always check your own situation)
   * Dates: the broker's UTC timestamps are converted to Czech local dates
     (Europe/Prague) - they decide the tax year, the CNB rate day and the
     time test.
-  * Currency: CNB daily rate on the day of each transaction (a purchase is
-    converted with the rate of its own day, a sale with the rate of the sale).
-    Pass any `rate_fn(currency, date) -> CZK per 1 unit`.
+  * Currency, `fx_method`:
+      - "cnb" (default): CNB daily rate on the day of each transaction (a
+        purchase is converted with the rate of its own day, a sale with the
+        rate of the sale) - section 38 of the Income Tax Act. Pass any
+        `rate_fn(currency, date) -> CZK per 1 unit`.
+      - "broker": the broker's own conversion of each trade (the CZK amount
+        that was really paid / received). Whether that may be used instead of
+        the CNB rate is disputed - this mode is for comparison. A trade
+        without a broker CZK rate (settled in USD/EUR, or stored before the
+        rate was kept) falls back to the CNB rate and is counted in
+        `fx_fallback_trades`.
   * A stock split rescales all open lots of the security once, even when
     several accounts report it (the purchase date and total cost stay).
 """
@@ -76,6 +84,7 @@ class TradeRecord:
     fees: list[tuple[str, float, str]] = field(default_factory=list)  # (kind, amount, currency)
     isin: str = ""
     account_id: str = ""
+    broker_rate: float | None = None  # CZK per 1 unit of `currency` as converted by the broker
 
     @property
     def key(self) -> str:
@@ -94,6 +103,7 @@ class _Lot:
     currency: str
     fees: list[tuple[str, float, str]]
     account_id: str = ""
+    broker_rate: float | None = None
 
 
 @dataclass
@@ -128,6 +138,19 @@ def fee_label(kind: str) -> str:
     return FEE_LABELS.get(kind, kind)
 
 
+def _broker_rate(currency: str, trade_currency: str, rate: float | None) -> float | None:
+    """CZK per 1 unit of `currency` from the broker's rate of a trade priced in `trade_currency`."""
+    if rate is None:
+        return None
+    if currency == trade_currency:
+        return rate
+    if trade_currency == "GBX" and currency == "GBP":
+        return rate * 100
+    if trade_currency == "GBP" and currency == "GBX":
+        return rate / 100
+    return None  # a fee in yet another currency: no broker rate for it
+
+
 def _kc(x: float) -> str:
     return f"{x:,.0f}".replace(",", " ") + " Kč"
 
@@ -153,7 +176,7 @@ def match_fifo(trades: list[TradeRecord]) -> tuple[list[_RawSlice], list[dict]]:
             lots[key].append(
                 _Lot(
                     t.ticker, t.id, t.executed_at, t.quantity, t.quantity, t.price,
-                    t.currency, list(t.fees), t.account_id,
+                    t.currency, list(t.fees), t.account_id, t.broker_rate,
                 )
             )
         elif t.side == "SPLIT_IN" and id(t) in splits:  # one event per split (split_events)
@@ -195,6 +218,7 @@ def match_fifo(trades: list[TradeRecord]) -> tuple[list[_RawSlice], list[dict]]:
                         "sale_id": t.id,
                         "proceeds_ccy": remaining * t.price,
                         "currency": t.currency,
+                        "broker_rate": t.broker_rate,
                     }
                 )
     return slices, unmatched
@@ -208,14 +232,25 @@ def compute_tax_report(
     time_test_years: float = 3.0,
     value_limit: float = 100_000.0,
     limit_includes_time_test_sales: bool = True,
+    fx_method: str = "cnb",
 ) -> dict:
+    if fx_method not in ("cnb", "broker"):
+        raise ValueError(f"unknown fx_method {fx_method!r}")
     raw, unmatched = match_fifo(trades)
 
     years_in_period = set(range(date_from.year, date_to.year + 1))
     raw = [s for s in raw if local_date(s.sale.executed_at).year in years_in_period]
     unmatched = [u for u in unmatched if local_date(u["sold_at"]).year in years_in_period]
 
-    def czk(amount: float, currency: str, on: date) -> float:
+    fallback: set[str] = set()  # trades converted with the CNB rate in "broker" mode
+
+    def czk(amount: float, currency: str, on: date, trade=None) -> float:
+        """`trade` is (id, price currency, broker rate) of the trade the amount belongs to."""
+        if fx_method == "broker" and currency != "CZK" and trade is not None:
+            rate = _broker_rate(currency, trade[1], trade[2])
+            if rate is not None:
+                return amount * rate
+            fallback.add(trade[0])
         return amount * rate_fn(currency, on)
 
     slices = []
@@ -223,14 +258,16 @@ def compute_tax_report(
         sold_on = local_date(s.sale.executed_at)
         bought_on = local_date(s.lot.bought_at)
 
-        proceeds = czk(s.qty * s.sale.price, s.sale.currency, sold_on)
-        cost = czk(s.qty * s.unit_price, s.lot.currency, bought_on)
+        sale = (s.sale.id, s.sale.currency, s.sale.broker_rate)
+        buy = (s.lot.buy_id, s.lot.currency, s.lot.broker_rate)
+        proceeds = czk(s.qty * s.sale.price, s.sale.currency, sold_on, sale)
+        cost = czk(s.qty * s.unit_price, s.lot.currency, bought_on, buy)
 
         fee_czk: dict[str, float] = defaultdict(float)
         for kind, amount, ccy in s.lot.fees:  # purchase fees, share of the sold part
-            fee_czk[kind] += czk(amount * s.frac_buy, ccy, bought_on)
+            fee_czk[kind] += czk(amount * s.frac_buy, ccy, bought_on, buy)
         for kind, amount, ccy in s.sale.fees:  # sale fees, share of this slice
-            fee_czk[kind] += czk(amount * s.frac_sell, ccy, sold_on)
+            fee_czk[kind] += czk(amount * s.frac_sell, ccy, sold_on, sale)
         fees_total = sum(fee_czk.values())
 
         passed = time_test_met(bought_on, sold_on, time_test_years)
@@ -257,7 +294,9 @@ def compute_tax_report(
     unmatched_proceeds: dict[int, float] = defaultdict(float)
     for u in unmatched:  # sold, but the purchase is not in the history: count it, status unknown
         d = local_date(u["sold_at"])
-        unmatched_proceeds[d.year] += czk(u["proceeds_ccy"], u["currency"], d)
+        unmatched_proceeds[d.year] += czk(
+            u["proceeds_ccy"], u["currency"], d, (u["sale_id"], u["currency"], u["broker_rate"])
+        )
 
     years = {}
     warnings = []
@@ -344,6 +383,18 @@ def compute_tax_report(
             }
         )
 
+    if fallback:
+        warnings.append(
+            {
+                "code": "fx_fallback",
+                "message": (
+                    f"U {len(fallback)} obchodů chybí v CSV převod brokera do korun (vypořádány přímo "
+                    "v USD/EUR, nebo nahrány před uložením kurzu – nahraj exporty znovu). "
+                    "Ty jsou přepočtené kurzem ČNB."
+                ),
+            }
+        )
+
     slices_out = [
         {
             "sold_on": s["sold_on"].isoformat(),
@@ -368,7 +419,7 @@ def compute_tax_report(
         "settings": {
             "time_test_years": time_test_years,
             "value_limit_czk": value_limit,
-            "fx_method": "cnb_daily",
+            "fx_method": fx_method,
             "lot_method": "fifo",
             "limit_includes_time_test_sales": limit_includes_time_test_sales,
         },
@@ -387,6 +438,7 @@ def compute_tax_report(
             "proceeds_czk": _r(sum(s["proceeds"] for s in period)),
             "sales_count": len({s["sale_id"] for s in period}),
             "slice_count": len(period),
+            "fx_fallback_trades": len(fallback),
         },
         "years": [
             {k: (_r(v) if isinstance(v, float) else v) for k, v in y.items()} for y in years.values()

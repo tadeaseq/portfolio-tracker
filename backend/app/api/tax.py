@@ -1,13 +1,13 @@
 from collections import defaultdict
 from datetime import date
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from sqlalchemy.orm import Session
 
 from app.api.deps import DbSession
 from app.models.models import BrokerAccount, BrokerType, Transaction
-from app.models.tax_models import TradeDetail, TransactionFee
+from app.models.tax_models import TradeDetail, TradeFx, TransactionFee
 from app.services.fx import FxService, FxUnavailable, parse_cnb_year_txt, store_year
 from app.services.securities import infer_isins
 from app.services.tax_report import TradeRecord, compute_tax_report
@@ -32,6 +32,7 @@ def load_trade_records(db: Session) -> tuple[list[TradeRecord], int]:
     for f in db.query(TransactionFee).all():
         fees_by_tx[f.transaction_id].append((f.kind, f.amount, f.currency))
     details = {d.transaction_id: d for d in db.query(TradeDetail).all()}
+    broker_rates = {f.transaction_id: f.czk_per_unit for f in db.query(TradeFx).all()}
     isins = infer_isins(txs, details, t212_accounts)  # also for rows of the old version
 
     records = []
@@ -55,9 +56,24 @@ def load_trade_records(db: Session) -> tuple[list[TradeRecord], int]:
                 fees=fees_by_tx.get(t.id, []),
                 isin=isins.get(t.id, ""),
                 account_id=t.broker_account_id,
+                broker_rate=1.0 if t.currency == "CZK" else broker_rates.get(t.id),
             )
         )
     return records, legacy
+
+
+def _brief(report: dict) -> dict:
+    """The numbers compared between the two conversion methods."""
+    s = report["summary"]
+    keys = ("proceeds_czk", "gross_profit_czk", "fees_czk", "net_profit_czk", "taxable_profit_czk",
+            "fx_fallback_trades")
+    return {
+        **{k: s[k] for k in keys},
+        "years": [
+            {"year": y["year"], "taxable_base": y["taxable_base"], "limit_exceeded": y["limit_exceeded"]}
+            for y in report["years"]
+        ],
+    }
 
 
 @router.get("/report")
@@ -75,18 +91,30 @@ def tax_report(
             "(strict reading, default) or only the sales that failed it (lenient)."
         ),
     ] = True,
+    fx_method: Annotated[
+        Literal["cnb", "broker"],
+        Query(
+            description="cnb = CNB daily rate (section 38), broker = the CZK amounts of the broker's "
+            "own conversion. The response always also compares both."
+        ),
+    ] = "cnb",
 ):
     if date_to < date_from:
         raise HTTPException(status_code=422, detail="Konec období je před jeho začátkem.")
 
     records, legacy = load_trade_records(db)
     try:
-        report = compute_tax_report(
-            records, fx.rate, date_from, date_to, time_test_years, value_limit,
-            limit_includes_time_test_sales,
-        )
+        reports = {
+            method: compute_tax_report(
+                records, fx.rate, date_from, date_to, time_test_years, value_limit,
+                limit_includes_time_test_sales, fx_method=method,
+            )
+            for method in ("cnb", "broker")
+        }
     except FxUnavailable as e:
         raise HTTPException(status_code=503, detail=str(e))
+    report = reports[fx_method]
+    report["comparison"] = {method: _brief(r) for method, r in reports.items()}
 
     if legacy:
         report["warnings"].append(

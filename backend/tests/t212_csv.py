@@ -18,8 +18,10 @@ HEADER = [
 
 
 def row(
-    action, time, ticker, qty, price, ccy="USD", id="", isin=None, conv_fee=None, stamp=None, ftt=None
+    action, time, ticker, qty, price, ccy="USD", id="", isin=None, conv_fee=None, stamp=None, ftt=None,
+    fx=None, settle=None,
 ):
+    """`fx` = T212 "Exchange rate" (units of `ccy` per 1 unit of `settle`, the account currency)."""
     r = dict.fromkeys(HEADER, "")
     r.update(
         {
@@ -34,6 +36,9 @@ def row(
     if stamp is not None:
         r["Stamp duty reserve tax"] = stamp
         r["Currency (Stamp duty reserve tax)"] = "GBP"
+    if fx is not None:
+        r["Exchange rate"] = fx
+        r["Currency (Total)"] = settle or "CZK"
     if ftt is not None:
         r["French transaction tax"] = ftt
         r["Currency (French transaction tax)"] = "EUR"
