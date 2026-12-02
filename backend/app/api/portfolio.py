@@ -17,11 +17,13 @@ from app.models.schemas import (
     TransactionOut,
 )
 from app.models.tax_models import TradeDetail, TradeFx, TransactionFee
+from app.models.tax_models import UnsupportedRow as UnsupportedRowModel
 from app.services.lots import LotMethod, compute_open_lots
 from app.services.securities import infer_isins
 from app.services.t212_trades import (
     ParsedTrade,
-    parse_t212_trades,
+    UnsupportedRow,
+    parse_t212,
     positions_from_trades,
 )
 
@@ -147,6 +149,13 @@ def _tx_key(tx) -> tuple:
     )
 
 
+def _unsupported_key(u) -> tuple:
+    """Same row = same broker ID, or (without one) same action, security, time and quantity."""
+    if u.external_id:
+        return ("id", u.external_id)
+    return ("content", u.action, u.ticker or "", u.isin or "", u.executed_at, u.quantity)
+
+
 def _dedupe_key(tx, external_id: str) -> tuple:
     """A trade's identity: the broker's own ID when there is one, otherwise its content."""
     return ("id", external_id) if external_id else ("content", _tx_key(tx))
@@ -171,6 +180,9 @@ async def upload_t212_csv(
     - Each trade keeps all its fees by type and currency (currency conversion,
       stamp duty, French FTT...), which the tax report needs.
     - Positions are then recomputed from the account's full merged history.
+    - Rows that affect a security but can't be accounted for (merger, spin-off,
+      transfer, unknown actions) are stored and listed per file under
+      "unsupported", so the user and the tax report can warn about them.
     """
     account = (
         db.query(BrokerAccount).filter(BrokerAccount.id == broker_account_id).first()
@@ -183,14 +195,14 @@ async def upload_t212_csv(
         )
 
     # 1) parse everything up front
-    parsed: list[tuple[str, list[ParsedTrade]]] = []
+    parsed: list[tuple[str, list[ParsedTrade], list[UnsupportedRow]]] = []
     for upload in file:
         name = upload.filename or "upload.csv"
         with tempfile.NamedTemporaryFile(delete=False, suffix=".csv") as tmp:
             shutil.copyfileobj(upload.file, tmp)
             tmp_path = tmp.name
         try:
-            parsed.append((name, parse_t212_trades(tmp_path)))
+            parsed.append((name, *parse_t212(tmp_path)))
         except ValueError as e:
             raise HTTPException(status_code=422, detail=f"{name}: {e}")
         finally:
@@ -248,7 +260,18 @@ async def upload_t212_csv(
     reports = []
     total_added = 0
     total_dupes = 0
-    for name, trades in parsed:
+    stored_unsupported = {
+        _unsupported_key(u)
+        for u in db.query(UnsupportedRowModel).filter(UnsupportedRowModel.broker_account_id == broker_account_id)
+    }
+    for name, trades, unsupported in parsed:
+        for u in unsupported:
+            if _unsupported_key(u) not in stored_unsupported:
+                stored_unsupported.add(_unsupported_key(u))
+                db.add(UnsupportedRowModel(
+                    broker_account_id=broker_account_id, external_id=u.external_id or None, action=u.action,
+                    ticker=u.ticker or None, isin=u.isin or None, executed_at=u.executed_at, quantity=u.quantity,
+                ))
         added = 0
         # content-keyed trades (no ID): how many copies are still missing
         wanted = Counter(_tx_key(t) for t in trades if not t.external_id)
@@ -300,7 +323,21 @@ async def upload_t212_csv(
         total_added += added
         total_dupes += dupes
         reports.append(
-            {"filename": name, "transactions": len(trades), "added": added, "duplicates": dupes}
+            {
+                "filename": name,
+                "transactions": len(trades),
+                "added": added,
+                "duplicates": dupes,
+                "unsupported": [
+                    {
+                        "action": u.action,
+                        "ticker": u.ticker,
+                        "date": u.executed_at.date().isoformat() if u.executed_at else None,
+                        "quantity": u.quantity,
+                    }
+                    for u in unsupported
+                ],
+            }
         )
 
     # 3) recompute positions from the account's full history

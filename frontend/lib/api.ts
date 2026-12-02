@@ -44,6 +44,8 @@ export interface UploadFileReport {
   transactions: number; // rows parsed from this file
   added: number; // new trades stored
   duplicates: number; // already stored (or repeated in an earlier file) - skipped
+  // rows the app can't account for (merger, spin-off, transfer, unknown action)
+  unsupported: { action: string; ticker: string; date: string | null; quantity: number | null }[];
 }
 
 export interface UploadResult {
@@ -127,6 +129,13 @@ export interface TaxSlice {
   fees_czk: number;
   gross_czk: number;
   net_czk: number;
+  isin: string;
+  currency: string;
+  sale_price: number;
+  buy_price: number;
+  sale_rate: number | null; // CZK per 1 unit, as used
+  buy_rate: number | null;
+  unsupported: boolean; // the export has rows for this security the app can't account for
 }
 
 export interface TaxYear {
@@ -169,11 +178,13 @@ export interface TaxReportData {
   slices: TaxSlice[];
   warnings: { code: string; message: string }[];
   // the same period computed with both conversion methods
-  comparison: Record<FxMethod, FxComparison>;
+  // null = that method can't be computed (e.g. no CNB data for the unified rate yet)
+  comparison: Record<FxMethod, FxComparison | null>;
 }
 
-// cnb = CNB daily rate (section 38), broker = the CZK amounts of the broker's own conversion
-export type FxMethod = "cnb" | "broker";
+// cnb = CNB daily rate, gfr = unified yearly rate of GFR (both section 38),
+// broker = the CZK amounts of the broker's own conversion
+export type FxMethod = "cnb" | "gfr" | "broker";
 
 export interface FxComparison {
   proceeds_czk: number;
@@ -183,24 +194,38 @@ export interface FxComparison {
   taxable_profit_czk: number;
   fx_fallback_trades: number;
   years: { year: number; taxable_base: number; limit_exceeded: boolean }[];
+  estimated_years?: number[]; // gfr: years whose unified rate is not published yet (estimate)
 }
 
-export async function getTaxReport(params: {
+export interface TaxReportParams {
   dateFrom: string;
   dateTo: string;
   timeTestYears: number;
   valueLimit: number;
   limitIncludesTimeTestSales: boolean;
   fxMethod: FxMethod;
-  signal?: AbortSignal;
-}): Promise<TaxReportData> {
+}
+
+function taxQuery(p: Omit<TaxReportParams, "dateFrom" | "dateTo">) {
+  return {
+    time_test_years: String(p.timeTestYears),
+    value_limit: String(p.valueLimit),
+    limit_includes_time_test_sales: String(p.limitIncludesTimeTestSales),
+    fx_method: p.fxMethod,
+  };
+}
+
+// documents for the tax return of one year: CSV (Excel) or a page to print / save as PDF
+export function taxExportUrl(year: number, format: "csv" | "html", p: Omit<TaxReportParams, "dateFrom" | "dateTo">) {
+  const q = new URLSearchParams({ year: String(year), format, ...taxQuery(p) });
+  return `${API_BASE_URL}/portfolio/tax/export?${q}`;
+}
+
+export async function getTaxReport(params: TaxReportParams & { signal?: AbortSignal }): Promise<TaxReportData> {
   const q = new URLSearchParams({
     date_from: params.dateFrom,
     date_to: params.dateTo,
-    time_test_years: String(params.timeTestYears),
-    value_limit: String(params.valueLimit),
-    limit_includes_time_test_sales: String(params.limitIncludesTimeTestSales),
-    fx_method: params.fxMethod,
+    ...taxQuery(params),
   });
   const res = await fetch(`${API_BASE_URL}/portfolio/tax/report?${q}`, {
     cache: "no-store",

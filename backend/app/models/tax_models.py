@@ -71,12 +71,40 @@ class TradeFx(Base):
         return 1 / self.exchange_rate
 
 
+class UnsupportedRow(Base):
+    """An export row the app doesn't understand (merger, spin-off, transfer...).
+    Kept so the tax report can warn that a security may be computed wrongly."""
+
+    __tablename__ = "unsupported_rows"
+
+    id = Column(UUID(as_uuid=False), primary_key=True, default=_uuid)
+    broker_account_id = Column(
+        UUID(as_uuid=False), ForeignKey("broker_accounts.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    external_id = Column(String, nullable=True)
+    action = Column(String, nullable=False)
+    ticker = Column(String, nullable=True)
+    isin = Column(String, nullable=True)
+    executed_at = Column(DateTime, nullable=True)
+    quantity = Column(Float, nullable=True)
+
+
 class FxRate(Base):
     __tablename__ = "fx_rates"
 
     rate_date = Column(Date, primary_key=True)
     currency = Column(String, primary_key=True)
     rate_czk = Column(Float, nullable=False)  # CZK for ONE unit of `currency`
+
+
+class FxUnit(Base):
+    """How many units the CNB quotes a currency in (1 USD, 100 HUF, 100 JPY...).
+    The GFR unified rate is rounded per this quantity."""
+
+    __tablename__ = "fx_units"
+
+    currency = Column(String, primary_key=True)
+    quantity = Column(Float, nullable=False)
 
 
 class FxYearLoaded(Base):

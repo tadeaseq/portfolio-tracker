@@ -89,8 +89,8 @@ EXPECTED_SLICES = [
 ]
 
 
-@pytest.fixture
-def scenario(client, db):
+def load_scenario(client, db):
+    """Upload the scenario (also used by the export tests)."""
     app.dependency_overrides[get_fx_service] = fx_override(scenario_cnb_year)
     acc_a = make_account(db, name="a")
     acc_b = make_account(db, name="b")
@@ -99,6 +99,11 @@ def scenario(client, db):
     assert r["imported_transactions"] == len(ACCOUNT_A) and r["duplicates_skipped"] == 3
     upload(client, acc_b, csv_bytes(ACCOUNT_B))
     return client
+
+
+@pytest.fixture
+def scenario(client, db):
+    return load_scenario(client, db)
 
 
 def get_report(client, date_from, date_to, **params):

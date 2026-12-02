@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { getTaxReport, type FxMethod, type SliceStatus, type TaxReportData } from "@/lib/api";
+import { getTaxReport, taxExportUrl, type FxMethod, type SliceStatus, type TaxReportData } from "@/lib/api";
 
 const STATUS_LABEL: Record<SliceStatus, string> = {
   exempt_time_test: "Osvobozeno (časový test)",
@@ -97,7 +97,7 @@ export default function TaxReport({ refreshKey = 0 }: { refreshKey?: number }) {
     <div className="bg-paper-raised border border-line px-5 pt-5 pb-5 mt-7">
       <h2 className="font-serif font-semibold text-[1.05rem] mb-0.5">Realizovaný zisk a daně</h2>
       <p className="text-[0.78rem] text-ink-soft m-0 max-w-[70ch]">
-        Prodeje v zadaném období, párování nákupů metodou FIFO, přepočet kurzem ČNB ke dni obchodu.
+        Prodeje v zadaném období, párování nákupů metodou FIFO, přepočet do Kč zvolenou metodou (níže).
         Orientační výpočet – není to daňové poradenství.
       </p>
 
@@ -177,7 +177,7 @@ export default function TaxReport({ refreshKey = 0 }: { refreshKey?: number }) {
 
       <div className="flex flex-wrap items-center gap-2 text-[0.78rem] text-ink-soft mb-4">
         <span>Přepočet do Kč:</span>
-        {(Object.keys(FX_LABEL) as FxMethod[]).map((m) => (
+        {FX_METHODS.map((m) => (
           <button
             key={m}
             onClick={() => setFxMethod(m)}
@@ -224,6 +224,13 @@ export default function TaxReport({ refreshKey = 0 }: { refreshKey?: number }) {
           </div>
 
           <FxComparisonTable report={report} active={fxMethod} />
+
+          {timeTestYears !== null && valueLimit !== null && report.years.length > 0 && (
+            <ExportLinks
+              years={report.years.map((y) => y.year)}
+              params={{ timeTestYears, valueLimit, limitIncludesTimeTestSales: strictLimit, fxMethod }}
+            />
+          )}
 
           <div className="text-[0.8rem] text-ink-soft mb-4 grid gap-1">
             <div>
@@ -314,7 +321,15 @@ export default function TaxReport({ refreshKey = 0 }: { refreshKey?: number }) {
                   {report.slices.map((r, i) => (
                     <tr key={i} className="hover:bg-paper">
                       <td className="py-1.5 px-3 border-b border-line font-mono">{r.sold_on}</td>
-                      <td className="py-1.5 px-3 border-b border-line font-semibold">{r.ticker}</td>
+                      <td className="py-1.5 px-3 border-b border-line font-semibold whitespace-nowrap">
+                        {r.ticker}
+                        {r.unsupported && (
+                          <span className="text-loss" title="V CSV jsou u titulu řádky, které přehled neumí započítat">
+                            {" "}
+                            ⚠
+                          </span>
+                        )}
+                      </td>
                       <td className="py-1.5 px-3 border-b border-line font-mono text-right">{r.quantity}</td>
                       <td className="py-1.5 px-3 border-b border-line font-mono">{r.bought_on}</td>
                       <td className="py-1.5 px-3 border-b border-line font-mono text-right">{r.held_days} d</td>
@@ -339,8 +354,8 @@ export default function TaxReport({ refreshKey = 0 }: { refreshKey?: number }) {
             Zjednodušení: časový test = prodej po třetím výročí nákupu (české datum). Nákupy a prodeje se párují metodou
             FIFO napříč brokery podle ISIN; zákon konkrétní metodu nepředepisuje, FIFO je běžná praxe. Limit se počítá za
             celý kalendářní rok, výklad (co se do něj sčítá) je sporný a lze ho přepnout výše. Zdanitelný základ za rok
-            nejde pod nulu. Poplatky brokera a konverze se berou jako výdaj. Přepočet do Kč: denní kurz ČNB podle § 38,
-            nebo pro srovnání skutečné korunové částky podle převodu T212 – zda je lze použít místo kurzu ČNB, je
+            nejde pod nulu. Poplatky brokera a konverze se berou jako výdaj. Přepočet do Kč: denní kurz ČNB nebo jednotný kurz GFŘ
+            podle § 38 (v jednom roce nelze míchat), nebo pro srovnání skutečné korunové částky podle převodu T212 – zda je lze použít místo kurzu ČNB, je
             sporné, ověř si to u poradce.
           </p>
         </>
@@ -351,11 +366,13 @@ export default function TaxReport({ refreshKey = 0 }: { refreshKey?: number }) {
 
 const FX_LABEL: Record<FxMethod, string> = {
   cnb: "Kurz ČNB",
+  gfr: "Jednotný kurz GFŘ",
   broker: "Kurz T212",
 };
+const FX_METHODS: FxMethod[] = ["cnb", "gfr", "broker"];
 
 function FxComparisonTable({ report, active }: { report: TaxReportData; active: FxMethod }) {
-  const { cnb, broker } = report.comparison;
+  const cnb = report.comparison.cnb;
   const rows: { label: string; key: "gross_profit_czk" | "fees_czk" | "net_profit_czk" | "taxable_profit_czk" }[] = [
     { label: "Hrubý zisk", key: "gross_profit_czk" },
     { label: "Poplatky", key: "fees_czk" },
@@ -365,42 +382,97 @@ function FxComparisonTable({ report, active }: { report: TaxReportData; active: 
   const head = (m: FxMethod) => `py-2 px-3 border-b border-ink text-right whitespace-nowrap ${
     m === active ? "text-ink font-semibold" : "text-ink-soft font-medium"
   }`;
+  const broker = report.comparison.broker;
+  const estimated = report.comparison.gfr?.estimated_years ?? [];
   return (
     <div className="overflow-x-auto mb-4">
       <table className="w-full text-[0.84rem] border-collapse">
         <thead>
           <tr>
             <th className="text-left font-medium text-ink-soft text-xs pb-2 px-3 border-b border-ink">Srovnání přepočtu</th>
-            <th className={head("cnb")}>{FX_LABEL.cnb}</th>
-            <th className={head("broker")}>{FX_LABEL.broker}</th>
-            <th className="py-2 px-3 border-b border-ink text-right text-ink-soft font-medium whitespace-nowrap">
-              Rozdíl (T212 − ČNB)
-            </th>
+            {FX_METHODS.map((m) => (
+              <th key={m} className={head(m)}>
+                {FX_LABEL[m]}
+              </th>
+            ))}
           </tr>
         </thead>
         <tbody>
-          {rows.map((r) => {
-            const diff = broker[r.key] - cnb[r.key];
-            return (
-              <tr key={r.key}>
-                <td className="py-2 px-3 border-b border-line">{r.label}</td>
-                <td className="py-2 px-3 border-b border-line font-mono text-right">{czk(cnb[r.key])}</td>
-                <td className="py-2 px-3 border-b border-line font-mono text-right">{czk(broker[r.key])}</td>
-                <td className={`py-2 px-3 border-b border-line font-mono text-right ${Math.abs(diff) >= 1 ? "" : "text-ink-soft"}`}>
-                  {diff > 0 ? "+" : ""}
-                  {czk(diff)}
-                </td>
-              </tr>
-            );
-          })}
+          {rows.map((r) => (
+            <tr key={r.key}>
+              <td className="py-2 px-3 border-b border-line">{r.label}</td>
+              {FX_METHODS.map((m) => {
+                const c = report.comparison[m];
+                if (!c) {
+                  return (
+                    <td key={m} className="py-2 px-3 border-b border-line text-right text-ink-soft">
+                      nelze spočítat
+                    </td>
+                  );
+                }
+                const diff = m !== "cnb" && cnb ? c[r.key] - cnb[r.key] : null;
+                return (
+                  <td key={m} className="py-2 px-3 border-b border-line font-mono text-right">
+                    {czk(c[r.key])}
+                    {diff !== null && Math.abs(diff) >= 1 && (
+                      <div className="text-[0.7rem] text-ink-soft">
+                        {diff > 0 ? "+" : ""}
+                        {czk(diff)} oproti ČNB
+                      </div>
+                    )}
+                  </td>
+                );
+              })}
+            </tr>
+          ))}
         </tbody>
       </table>
-      {broker.fx_fallback_trades > 0 && (
+      {estimated.length > 0 && (
+        <p className="text-[0.74rem] text-ink-soft mt-1.5 mb-0">
+          Jednotný kurz za {estimated.join(", ")} GFŘ ještě nevyhlásilo – jde o odhad z dosavadních měsíců.
+        </p>
+      )}
+      {broker && broker.fx_fallback_trades > 0 && (
         <p className="text-[0.74rem] text-ink-soft mt-1.5 mb-0">
           Kurz T212: {broker.fx_fallback_trades} obchodů nemá v CSV převod do Kč (vypořádány v USD/EUR), u nich je
           použit kurz ČNB.
         </p>
       )}
+    </div>
+  );
+}
+
+function ExportLinks({
+  years,
+  params,
+}: {
+  years: number[];
+  params: { timeTestYears: number; valueLimit: number; limitIncludesTimeTestSales: boolean; fxMethod: FxMethod };
+}) {
+  const [year, setYear] = useState(years[years.length - 1]);
+  const selected = years.includes(year) ? year : years[years.length - 1];
+  const link = "font-mono text-[0.78rem] border border-line px-2.5 py-1.5 hover:bg-paper no-underline text-ink";
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-[0.78rem] text-ink-soft mb-4">
+      <span>Podklad pro přiznání (příloha č. 2, kód D):</span>
+      <select
+        value={selected}
+        onChange={(e) => setYear(Number(e.target.value))}
+        className="font-mono text-[0.78rem] bg-paper border border-line px-2 py-1.5 text-ink"
+      >
+        {years.map((y) => (
+          <option key={y} value={y}>
+            {y}
+          </option>
+        ))}
+      </select>
+      <a className={link} href={taxExportUrl(selected, "csv", params)} download>
+        CSV pro Excel / poradce
+      </a>
+      <a className={link} href={taxExportUrl(selected, "html", params)} target="_blank" rel="noreferrer">
+        Tisk / PDF
+      </a>
+      <span>– s aktuálním nastavením ({FX_LABEL[params.fxMethod]})</span>
     </div>
   );
 }
