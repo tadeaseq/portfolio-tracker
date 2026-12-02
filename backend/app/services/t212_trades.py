@@ -21,13 +21,13 @@ keeps its own currency (they are not necessarily the price currency).
 import csv
 import re
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 TRADE_SIDES = ("BUY", "SELL")
 SPLIT_SIDES = ("SPLIT_OUT", "SPLIT_IN")
 
-_FEE_NAME = re.compile(r"fee|duty|transaction tax|commission|levy|\bftt\b", re.I)
-_NOT_A_TRADE_FEE = re.compile(r"deposit|withholding|conversion from|conversion to|merchant", re.I)
+_FEE_NAME = re.compile(r"fee|duty|transaction tax|commission|levy|\bftt\b", re.IGNORECASE)
+_NOT_A_TRADE_FEE = re.compile(r"deposit|withholding|conversion from|conversion to|merchant", re.IGNORECASE)
 
 
 @dataclass
@@ -65,7 +65,7 @@ def _side_of(action: str) -> str | None:
 def _parse_time(raw: str) -> datetime:
     dt = datetime.fromisoformat(raw.strip())
     if dt.tzinfo is not None:
-        dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+        dt = dt.astimezone(UTC).replace(tzinfo=None)
     return dt
 
 

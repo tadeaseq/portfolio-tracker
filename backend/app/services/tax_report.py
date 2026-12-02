@@ -37,17 +37,17 @@ Rules used (simplified; not tax advice - always check your own situation)
   * Currency: CNB daily rate on the day of each transaction (a purchase is
     converted with the rate of its own day, a sale with the rate of the sale).
     Pass any `rate_fn(currency, date) -> CZK per 1 unit`.
-  * Stock splits rescale the open lots of the account that reports them (the
-    purchase date and total cost stay).
+  * A stock split rescales all open lots of the security once, even when
+    several accounts report it (the purchase date and total cost stay).
 """
 
 from collections import defaultdict, deque
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
-from typing import Callable
+from datetime import UTC, date, datetime
 from zoneinfo import ZoneInfo
 
-from app.services.securities import pair_splits
+from app.services.securities import split_events
 
 PRAGUE = ZoneInfo("Europe/Prague")
 QTY_EPS = 1e-6  # shares; T212 quantities carry ~10 decimals
@@ -108,7 +108,7 @@ class _RawSlice:
 
 def local_date(dt: datetime) -> date:
     """Czech calendar day of a naive-UTC timestamp."""
-    return dt.replace(tzinfo=timezone.utc).astimezone(PRAGUE).date()
+    return dt.replace(tzinfo=UTC).astimezone(PRAGUE).date()
 
 
 def add_years(d: date, years: int) -> date:
@@ -120,7 +120,7 @@ def add_years(d: date, years: int) -> date:
 
 def time_test_met(bought: date, sold: date, years: float) -> bool:
     if abs(years - round(years)) < 1e-9:
-        return sold > add_years(bought, int(round(years)))
+        return sold > add_years(bought, round(years))
     return (sold - bought).days > years * 365.25
 
 
@@ -143,7 +143,7 @@ def match_fifo(trades: list[TradeRecord]) -> tuple[list[_RawSlice], list[dict]]:
     (not enough purchases in the uploaded history).
     """
     lots: dict[str, deque[_Lot]] = defaultdict(deque)
-    splits = pair_splits(trades, key=lambda t: t.key, account=lambda t: t.account_id)
+    splits = split_events(trades, key=lambda t: t.key, account=lambda t: t.account_id)
     slices: list[_RawSlice] = []
     unmatched: list[dict] = []
 
@@ -156,19 +156,16 @@ def match_fifo(trades: list[TradeRecord]) -> tuple[list[_RawSlice], list[dict]]:
                     t.currency, list(t.fees), t.account_id,
                 )
             )
-        elif t.side == "SPLIT_IN":  # the matching SPLIT_OUT is found by pair_splits
-            old_key, old_qty = splits.get(id(t), (None, 0.0))
-            if old_qty > QTY_EPS:
-                factor = t.quantity / old_qty
-                # every account reports its own split rows: only its lots change
-                moved = [lot for lot in lots[old_key] if lot.account_id == t.account_id]
-                for lot in moved:
-                    lot.qty *= factor
-                    lot.orig_qty *= factor
-                    lot.unit_price /= factor
-                if old_key != key:  # a reverse split can change the ISIN
-                    lots[old_key] = deque(x for x in lots[old_key] if x.account_id != t.account_id)
-                    lots[key] = deque(sorted([*lots[key], *moved], key=lambda x: x.bought_at))
+        elif t.side == "SPLIT_IN" and id(t) in splits:  # one event per split (split_events)
+            old_key, factor = splits[id(t)]
+            moved = list(lots[old_key])  # all lots of the security, whichever account
+            for lot in moved:
+                lot.qty *= factor
+                lot.orig_qty *= factor
+                lot.unit_price /= factor
+            if old_key != key:  # a reverse split can change the ISIN
+                lots[old_key] = deque()
+                lots[key] = deque(sorted([*lots[key], *moved], key=lambda x: x.bought_at))
         elif t.side == "SELL":
             remaining = t.quantity
             queue = lots[key]

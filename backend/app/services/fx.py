@@ -16,9 +16,10 @@ How rates are obtained
     hand (POST /portfolio/tax/fx/upload) - it is parsed by the same code
 """
 
+import http.client
 import urllib.request
 from bisect import bisect_right
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -27,16 +28,25 @@ from app.models.tax_models import FxRate, FxYearLoaded
 
 CNB_YEAR_URLS = [
     # English site (documented format)
-    "https://www.cnb.cz/en/financial-markets/foreign-exchange-market/"
-    "central-bank-exchange-rate-fixing/central-bank-exchange-rate-fixing/year.txt?year={year}",
+    (
+        "https://www.cnb.cz/en/financial-markets/foreign-exchange-market/"
+        "central-bank-exchange-rate-fixing/central-bank-exchange-rate-fixing/year.txt?year={year}"
+    ),
     # Czech site (same file, decimal comma / Czech dates)
-    "https://www.cnb.cz/cs/financni-trhy/devizovy-trh/kurzy-devizoveho-trhu/"
-    "kurzy-devizoveho-trhu/rok.txt?rok={year}",
+    (
+        "https://www.cnb.cz/cs/financni-trhy/devizovy-trh/kurzy-devizoveho-trhu/"
+        "kurzy-devizoveho-trhu/rok.txt?rok={year}"
+    ),
 ]
 REFRESH_AFTER = timedelta(hours=12)
 # The CNB skips at most a few days (weekend + holidays). An older rate than this
 # means the stored data is incomplete, so fail loudly instead of silently using it.
 MAX_RATE_AGE = timedelta(days=7)
+
+
+def _utcnow() -> datetime:
+    """Now in UTC, as a naive datetime (the database stores naive UTC)."""
+    return datetime.now(UTC).replace(tzinfo=None)
 
 
 class FxUnavailable(Exception):
@@ -52,7 +62,8 @@ def _parse_date(raw: str) -> date | None:
     raw = raw.strip()
     for fmt in _DATE_FORMATS:
         try:
-            return datetime.strptime(raw, fmt).date()
+            # a calendar day: the time zone only satisfies the parser, it can't shift it
+            return datetime.strptime(raw, fmt).replace(tzinfo=UTC).date()
         except ValueError:
             continue
     return None
@@ -121,7 +132,7 @@ def fetch_year_text(year: int) -> str:
             if parse_cnb_year_txt(text):
                 return text
             errors.append(f"{url}: unexpected content")
-        except Exception as e:  # network, HTTP, decoding...
+        except (OSError, ValueError, http.client.HTTPException) as e:  # network, HTTP, bad URL
             errors.append(f"{url}: {e}")
     raise FxUnavailable(
         f"Nepodařilo se stáhnout kurzy ČNB pro rok {year}. "
@@ -149,7 +160,7 @@ def store_year(db: Session, year: int, rows: list[tuple[date, str, float]]) -> N
         marker = FxYearLoaded(year=str(year))
         db.add(marker)
     marker.max_date = max(in_year) if in_year else None
-    marker.loaded_at = datetime.utcnow()
+    marker.loaded_at = _utcnow()
     db.commit()
 
 
@@ -159,7 +170,7 @@ class FxService:
     def __init__(self, db: Session, fetch=fetch_year_text, today: date | None = None):
         self.db = db
         self.fetch = fetch
-        self.today = today or date.today()
+        self.today = today or _utcnow().date()
         self._years: set[int] = set()
         self._series: dict[str, tuple[list[date], list[float]]] = {}
 
@@ -173,7 +184,9 @@ class FxService:
         if marker.loaded_at and marker.loaded_at.date() > date(year, 12, 31):
             return False  # downloaded after the year ended -> the year is complete
         # the year was loaded while it was still running (or before the date existed)
-        return datetime.utcnow() - (marker.loaded_at or datetime.min) > REFRESH_AFTER
+        if marker.loaded_at is None:
+            return True
+        return _utcnow() - marker.loaded_at > REFRESH_AFTER
 
     def _ensure_year(self, year: int, wanted: date) -> None:
         if self._needs_download(year, wanted):

@@ -1,9 +1,10 @@
 from pathlib import Path
 
-from app.models.models import BrokerType, Transaction
-from app.models.tax_models import TradeDetail, TransactionFee
 from conftest import make_account, postgres_only
 from t212_csv import NOISE, csv_bytes, row
+
+from app.models.models import BrokerType, Transaction
+from app.models.tax_models import TradeDetail, TransactionFee
 
 REPO_CSV = Path(__file__).parent.parent / "test_data" / "t212_export.csv"  # has no ID column
 

@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
 
-from app.services.securities import pair_splits
+from app.services.securities import split_events
 
 
 class LotMethod(str, Enum):
@@ -47,27 +47,24 @@ def compute_open_lots(transactions: list, method: LotMethod, key=None) -> list[L
     """
     key = key or (lambda t: t.ticker)
     by_ticker: dict[str, list[Lot]] = {}
-    splits = pair_splits(transactions, key=key)
+    splits = split_events(transactions, key=key)
     rank = {"SPLIT_OUT": 0, "SPLIT_IN": 1, "BUY": 2, "SELL": 3}
 
     for tx in sorted(transactions, key=lambda t: (t.executed_at, rank.get(t.side, 2))):
         k = key(tx)
         account = getattr(tx, "broker_account_id", "") or ""
         lots = by_ticker.setdefault(k, [])
-        if tx.side == "SPLIT_OUT":  # handled together with its SPLIT_IN (pair_splits)
+        if tx.side == "SPLIT_OUT":  # handled together with its SPLIT_IN (split_events)
             continue
         if tx.side == "SPLIT_IN":
-            old_key, old_qty = splits.get(id(tx), (None, 0.0))
-            if old_qty > 1e-9:
-                factor = tx.quantity / old_qty
-                old_lots = by_ticker.setdefault(old_key, [])
-                # each account reports its own split rows; same holding, date is kept
-                moved = [lot for lot in old_lots if lot.account_id == account]
+            if id(tx) in splits:  # one event per split, whichever account reports it
+                old_key, factor = splits[id(tx)]
+                moved = by_ticker.setdefault(old_key, [])  # all lots of the security; date is kept
                 for lot in moved:
                     lot.quantity *= factor
                     lot.price /= factor
                 if old_key != k:  # a reverse split can change the ISIN
-                    by_ticker[old_key] = [x for x in old_lots if x.account_id != account]
+                    by_ticker[old_key] = []
                     by_ticker[k] = sorted([*lots, *moved], key=lambda x: x.bought_at)
             continue
         if tx.side == "BUY":
