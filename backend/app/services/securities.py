@@ -19,6 +19,7 @@ from bisect import bisect_right
 from collections import defaultdict
 from collections.abc import Callable, Iterable
 from datetime import timedelta
+from math import isclose
 
 # the two rows of one split are booked together, at most a moment apart;
 # a wider gap would mean two different splits
@@ -124,3 +125,48 @@ def pair_splits(
                 del spare_outs[acc][n]
                 break
     return pairs
+
+
+def split_events(
+    trades: Iterable,
+    key: Callable[[object], str],
+    account: Callable[[object], str] = default_account,
+) -> dict[int, tuple[str, float]]:
+    """
+    The splits to apply: {id(split_in_row): (security key of the old shares, factor)}.
+
+    Lots are matched across accounts (FIFO over the person's whole holding), so a
+    lot's account only says where it was bought - after a cross-account sale the
+    shares of an account can sit in a lot "bought" at another one. A split must
+    therefore rescale ALL lots of the security, exactly once. Every account that
+    holds the security reports the same split with its own rows; those reports are
+    merged into one event (other account, same securities and factor, at most
+    MAX_SPLIT_GAP apart).
+    """
+    pairs = pair_splits(trades, key, account)
+    ins = sorted((t for t in trades if t.side == "SPLIT_IN" and id(t) in pairs), key=lambda t: t.executed_at)
+    events: dict[int, tuple[str, float]] = {}
+    # (old key, new key, factor, time, accounts that reported it)
+    seen: list[tuple[str, str, float, object, set[str]]] = []
+    for t in ins:
+        old_key, old_qty = pairs[id(t)]
+        if old_qty <= 1e-9:
+            continue
+        factor = t.quantity / old_qty
+        new_key, acc = key(t), account(t)
+        # the same split reported by ANOTHER account (one account never reports a split twice,
+        # so a second report from the same account is the next split, even with the same factor)
+        same = next(
+            (
+                e for e in reversed(seen)
+                if e[0] == old_key and e[1] == new_key and isclose(e[2], factor, rel_tol=1e-3)
+                and abs(t.executed_at - e[3]) <= MAX_SPLIT_GAP and acc not in e[4]
+            ),
+            None,
+        )
+        if same is not None:
+            same[4].add(acc)
+            continue
+        seen.append((old_key, new_key, factor, t.executed_at, {acc}))
+        events[id(t)] = (old_key, factor)
+    return events

@@ -17,7 +17,9 @@ HEADER = [
 ]
 
 
-def row(action, time, ticker, qty, price, ccy="USD", id="", isin=None, conv_fee=None, stamp=None):
+def row(
+    action, time, ticker, qty, price, ccy="USD", id="", isin=None, conv_fee=None, stamp=None, ftt=None
+):
     r = dict.fromkeys(HEADER, "")
     r.update(
         {
@@ -32,6 +34,9 @@ def row(action, time, ticker, qty, price, ccy="USD", id="", isin=None, conv_fee=
     if stamp is not None:
         r["Stamp duty reserve tax"] = stamp
         r["Currency (Stamp duty reserve tax)"] = "GBP"
+    if ftt is not None:
+        r["French transaction tax"] = ftt
+        r["Currency (French transaction tax)"] = "EUR"
     return r
 
 

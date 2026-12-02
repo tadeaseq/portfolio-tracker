@@ -328,3 +328,43 @@ def test_split_rows_booked_a_moment_apart_are_still_paired():
     ]
     assert [(lot.quantity, lot.price) for lot in compute_open_lots(rows, LotMethod.FIFO)] == [(20, 5)]
     assert positions_from_trades(rows)["AAA"]["quantity"] == 20
+
+
+# ---- found by the property tests (test_properties.py) --------------------------
+
+def test_split_reaches_shares_whose_lot_was_bought_at_another_account():
+    """B's sale takes A's older lot (FIFO across accounts), so A's shares now sit in the
+    lot "bought at B". A's split must still rescale it."""
+    from types import SimpleNamespace as T
+
+    from app.services.lots import LotMethod, compute_open_lots
+
+    kw = {"isin": "X1"}
+    tr = [
+        R("a1", "X", "BUY", 1, 100, "CZK", utc(2025, 1, 2), account="A", **kw),
+        R("b1", "X", "BUY", 1, 100, "CZK", utc(2025, 1, 3), account="B", **kw),
+        R("b2", "X", "SELL", 1, 100, "CZK", utc(2025, 1, 4), account="B", **kw),
+        R("so", "X", "SPLIT_OUT", 1, 1, "CZK", utc(2025, 1, 5), account="A", **kw),
+        R("si", "X", "SPLIT_IN", 0.5, 1, "CZK", utc(2025, 1, 5), account="A", **kw),  # 2:1 reverse
+        R("a2", "X", "SELL", 0.5, 200, "CZK", utc(2025, 1, 6), account="A", **kw),
+    ]
+    r = report(tr, year=2025)
+    assert r["warnings"] == []
+    assert [s["quantity"] for s in r["slices"]] == [1, 0.5]
+    assert r["slices"][1]["cost_czk"] == 100  # 1 share at 100 became 0.5 at 200
+    rows = [T(ticker=t.ticker, side=t.side, quantity=t.quantity, price=t.price, currency=t.currency,
+              executed_at=t.executed_at, broker_account_id=t.account_id) for t in tr]
+    assert compute_open_lots(rows, LotMethod.FIFO) == []
+
+
+def test_two_splits_with_the_same_ratio_a_few_days_apart_both_apply():
+    tr = [
+        R("b", "X", "BUY", 1, 400, "CZK", utc(2025, 1, 2), isin="X1", account="A"),
+        R("o1", "X", "SPLIT_OUT", 1, 1, "CZK", utc(2025, 1, 3), isin="X1", account="A"),
+        R("i1", "X", "SPLIT_IN", 2, 1, "CZK", utc(2025, 1, 3), isin="X1", account="A"),
+        R("o2", "X", "SPLIT_OUT", 2, 1, "CZK", utc(2025, 1, 5), isin="X1", account="A"),
+        R("i2", "X", "SPLIT_IN", 4, 1, "CZK", utc(2025, 1, 5), isin="X1", account="A"),
+        R("s", "X", "SELL", 4, 100, "CZK", utc(2025, 1, 6), isin="X1", account="A"),
+    ]
+    r = report(tr, year=2025)
+    assert r["warnings"] == [] and r["slices"][0]["quantity"] == 4 and r["slices"][0]["gross_czk"] == 0

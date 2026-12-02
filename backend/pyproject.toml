@@ -29,4 +29,5 @@ packages = ["app"]
 dev = [
     "pytest",
     "httpx",
+    "hypothesis",
 ]
