@@ -16,7 +16,7 @@ from app.models.schemas import (
     PositionOut,
     TransactionOut,
 )
-from app.models.tax_models import TradeDetail, TransactionFee
+from app.models.tax_models import TradeDetail, TradeFx, TransactionFee
 from app.services.lots import LotMethod, compute_open_lots
 from app.services.securities import infer_isins
 from app.services.t212_trades import (
@@ -207,6 +207,13 @@ async def upload_t212_csv(
         .filter(Transaction.broker_account_id == broker_account_id)
     }
     known_ids = {d.external_id for d in details.values() if d.external_id}
+    tx_of_id = {d.external_id: tx_id for tx_id, d in details.items() if d.external_id}
+    has_fx = {
+        f.transaction_id
+        for f in db.query(TradeFx)
+        .join(Transaction, Transaction.id == TradeFx.transaction_id)
+        .filter(Transaction.broker_account_id == broker_account_id)
+    }
     legacy = Counter()  # content key -> stored rows without details, still available to adopt
     legacy_rows: dict[tuple, list[Transaction]] = {}
     have_content = Counter()  # for rows that arrive without any ID
@@ -229,6 +236,14 @@ async def upload_t212_csv(
         )
         for kind, amount, ccy in tr.fees:
             db.add(TransactionFee(transaction_id=tx_id, kind=kind, amount=amount, currency=ccy))
+        add_fx(tx_id, tr)
+
+    def add_fx(tx_id: str, tr: ParsedTrade) -> None:
+        if tx_id in has_fx or tr.exchange_rate is None or not tr.settlement_currency:
+            return
+        db.add(TradeFx(transaction_id=tx_id, exchange_rate=tr.exchange_rate,
+                       settlement_currency=tr.settlement_currency))
+        has_fx.add(tx_id)
 
     reports = []
     total_added = 0
@@ -243,6 +258,8 @@ async def upload_t212_csv(
             k = _tx_key(tr)
             if tr.external_id:
                 if tr.external_id in known_ids:
+                    if tr.external_id in tx_of_id:  # stored before the broker rate was kept
+                        add_fx(tx_of_id[tr.external_id], tr)
                     continue
                 if legacy[k] > 0:  # same trade stored by the old version: upgrade it
                     row = legacy_rows[k].pop()

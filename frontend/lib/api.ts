@@ -148,7 +148,7 @@ export interface TaxReportData {
     time_test_years: number;
     value_limit_czk: number;
     limit_includes_time_test_sales: boolean;
-    fx_method: string;
+    fx_method: FxMethod;
     lot_method: string;
   };
   summary: {
@@ -163,10 +163,26 @@ export interface TaxReportData {
     proceeds_czk: number;
     sales_count: number;
     slice_count: number;
+    fx_fallback_trades: number; // "broker": trades converted with the CNB rate anyway
   };
   years: TaxYear[];
   slices: TaxSlice[];
   warnings: { code: string; message: string }[];
+  // the same period computed with both conversion methods
+  comparison: Record<FxMethod, FxComparison>;
+}
+
+// cnb = CNB daily rate (section 38), broker = the CZK amounts of the broker's own conversion
+export type FxMethod = "cnb" | "broker";
+
+export interface FxComparison {
+  proceeds_czk: number;
+  gross_profit_czk: number;
+  fees_czk: number;
+  net_profit_czk: number;
+  taxable_profit_czk: number;
+  fx_fallback_trades: number;
+  years: { year: number; taxable_base: number; limit_exceeded: boolean }[];
 }
 
 export async function getTaxReport(params: {
@@ -175,6 +191,7 @@ export async function getTaxReport(params: {
   timeTestYears: number;
   valueLimit: number;
   limitIncludesTimeTestSales: boolean;
+  fxMethod: FxMethod;
   signal?: AbortSignal;
 }): Promise<TaxReportData> {
   const q = new URLSearchParams({
@@ -183,6 +200,7 @@ export async function getTaxReport(params: {
     time_test_years: String(params.timeTestYears),
     value_limit: String(params.valueLimit),
     limit_includes_time_test_sales: String(params.limitIncludesTimeTestSales),
+    fx_method: params.fxMethod,
   });
   const res = await fetch(`${API_BASE_URL}/portfolio/tax/report?${q}`, {
     cache: "no-store",

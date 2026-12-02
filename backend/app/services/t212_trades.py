@@ -41,6 +41,10 @@ class ParsedTrade:
     currency: str
     executed_at: datetime  # naive, UTC
     fees: list[tuple[str, float, str]] = field(default_factory=list)  # (kind, amount, currency)
+    # the broker's conversion: `exchange_rate` units of `currency` per 1 unit of
+    # `settlement_currency` (T212 "Exchange rate" / "Currency (Total)"); None if absent
+    exchange_rate: float | None = None
+    settlement_currency: str = ""
 
     @property
     def fee_in_price_ccy(self) -> float:
@@ -73,6 +77,14 @@ def _num(raw: str | None) -> float | None:
     if raw is None or not raw.strip():
         return None
     return float(raw.replace(",", "."))
+
+
+def _rate(raw: str | None) -> float | None:
+    try:
+        value = _num(raw)
+    except ValueError:
+        return None
+    return value if value and value > 0 else None
 
 
 def fee_columns(header: list[str]) -> list[str]:
@@ -137,6 +149,8 @@ def parse_t212_trades(file_path: str) -> list[ParsedTrade]:
                     currency=(row.get("Currency (Price / share)") or "").strip() or "USD",
                     executed_at=executed_at,
                     fees=fees,
+                    exchange_rate=_rate(row.get("Exchange rate")),
+                    settlement_currency=(row.get("Currency (Total)") or "").strip(),
                 )
             )
 

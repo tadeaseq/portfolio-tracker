@@ -225,3 +225,17 @@ def test_each_side_is_converted_with_the_rate_of_its_own_day():
     assert (s["cost_czk"], s["proceeds_czk"]) == (20_000, 25_000)  # same USD price, profit only from FX
     assert s["fees_czk"] == 2 * 20 + 2 * 25  # each fee at the rate of its own day
     assert r["summary"]["taxable_profit_czk"] == 5000 - 90
+
+
+@PROPERTY
+@given(histories())
+def test_broker_method_with_cnb_rates_gives_the_cnb_result(trades):
+    """If the broker had converted every trade at the CNB rate, both methods must agree exactly."""
+    with_rates = [
+        TradeRecord(t.id, t.ticker, t.side, t.quantity, t.price, t.currency, t.executed_at, t.fees, t.isin,
+                    t.account_id, rate(t.currency, local_date(t.executed_at)))
+        for t in trades
+    ]
+    a, b = whole_report(with_rates)["summary"], whole_report(with_rates, fx_method="broker")["summary"]
+    for k in ("proceeds_czk", "gross_profit_czk", "fees_czk", "net_profit_czk", "taxable_profit_czk"):
+        assert b[k] == pytest.approx(a[k], abs=0.02), k  # rounding to hellers may flip by 0.01

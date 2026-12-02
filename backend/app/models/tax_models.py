@@ -7,6 +7,8 @@ startup creates them without any migration.
                       recognise the same trade across overlapping exports.
   transaction_fees  - every fee of a trade with its own type and currency
                       (currency conversion, stamp duty, French FTT, ...).
+  trade_fx          - the broker's own conversion of a trade (T212 "Exchange rate"
+                      and the currency the trade was settled in).
   fx_rates          - CNB daily exchange rates (CZK per 1 unit of currency).
   fx_years_loaded   - which years of CNB rates were already downloaded.
 """
@@ -47,6 +49,26 @@ class TransactionFee(Base):
     kind = Column(String, nullable=False)  # the CSV column name, e.g. "Currency conversion fee"
     amount = Column(Float, nullable=False)
     currency = Column(String, nullable=False)
+
+
+class TradeFx(Base):
+    """How the broker converted the trade: `exchange_rate` units of the price
+    currency for 1 unit of `settlement_currency` (T212: Total = qty * price / rate)."""
+
+    __tablename__ = "trade_fx"
+
+    transaction_id = Column(
+        UUID(as_uuid=False), ForeignKey("transactions.id", ondelete="CASCADE"), primary_key=True
+    )
+    exchange_rate = Column(Float, nullable=False)
+    settlement_currency = Column(String, nullable=False)
+
+    @property
+    def czk_per_unit(self) -> float | None:
+        """CZK for 1 unit of the price currency, if the trade was settled in CZK."""
+        if self.settlement_currency != "CZK" or not self.exchange_rate or self.exchange_rate <= 0:
+            return None
+        return 1 / self.exchange_rate
 
 
 class FxRate(Base):

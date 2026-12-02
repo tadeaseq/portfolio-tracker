@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { getTaxReport, type SliceStatus, type TaxReportData } from "@/lib/api";
+import { getTaxReport, type FxMethod, type SliceStatus, type TaxReportData } from "@/lib/api";
 
 const STATUS_LABEL: Record<SliceStatus, string> = {
   exempt_time_test: "Osvobozeno (časový test)",
@@ -33,6 +33,7 @@ export default function TaxReport({ refreshKey = 0 }: { refreshKey?: number }) {
   const [timeTestText, setTimeTestText] = useState("3");
   const [limitText, setLimitText] = useState("100000");
   const [strictLimit, setStrictLimit] = useState(true);
+  const [fxMethod, setFxMethod] = useState<FxMethod>("cnb");
   const [report, setReport] = useState<TaxReportData | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -59,6 +60,7 @@ export default function TaxReport({ refreshKey = 0 }: { refreshKey?: number }) {
         timeTestYears,
         valueLimit,
         limitIncludesTimeTestSales: strictLimit,
+        fxMethod,
         signal: controller.signal,
       })
         .then((data) => {
@@ -77,7 +79,7 @@ export default function TaxReport({ refreshKey = 0 }: { refreshKey?: number }) {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [dateFrom, dateTo, timeTestYears, valueLimit, strictLimit, ready, refreshKey]);
+  }, [dateFrom, dateTo, timeTestYears, valueLimit, strictLimit, fxMethod, ready, refreshKey]);
 
   function pickYear(y: number) {
     setDateFrom(`${y}-01-01`);
@@ -173,6 +175,22 @@ export default function TaxReport({ refreshKey = 0 }: { refreshKey?: number }) {
         </span>
       </label>
 
+      <div className="flex flex-wrap items-center gap-2 text-[0.78rem] text-ink-soft mb-4">
+        <span>Přepočet do Kč:</span>
+        {(Object.keys(FX_LABEL) as FxMethod[]).map((m) => (
+          <button
+            key={m}
+            onClick={() => setFxMethod(m)}
+            aria-pressed={fxMethod === m}
+            className={`font-mono text-[0.78rem] border px-2.5 py-1.5 ${
+              fxMethod === m ? "border-ink text-ink bg-paper" : "border-line hover:bg-paper"
+            }`}
+          >
+            {FX_LABEL[m]}
+          </button>
+        ))}
+      </div>
+
       {!valid && <p className="text-[0.82rem] text-loss">Konec období musí být po jeho začátku.</p>}
       {(timeTestYears === null || valueLimit === null) && (
         <p className="text-[0.82rem] text-loss">
@@ -204,6 +222,8 @@ export default function TaxReport({ refreshKey = 0 }: { refreshKey?: number }) {
               hint="jen prodeje bez splněného časového testu, pokud je roční souhrn nad limitem"
             />
           </div>
+
+          <FxComparisonTable report={report} active={fxMethod} />
 
           <div className="text-[0.8rem] text-ink-soft mb-4 grid gap-1">
             <div>
@@ -319,9 +339,67 @@ export default function TaxReport({ refreshKey = 0 }: { refreshKey?: number }) {
             Zjednodušení: časový test = prodej po třetím výročí nákupu (české datum). Nákupy a prodeje se párují metodou
             FIFO napříč brokery podle ISIN; zákon konkrétní metodu nepředepisuje, FIFO je běžná praxe. Limit se počítá za
             celý kalendářní rok, výklad (co se do něj sčítá) je sporný a lze ho přepnout výše. Zdanitelný základ za rok
-            nejde pod nulu. Poplatky brokera a konverze se berou jako výdaj, kurz je denní kurz ČNB (ne kurz brokera).
+            nejde pod nulu. Poplatky brokera a konverze se berou jako výdaj. Přepočet do Kč: denní kurz ČNB podle § 38,
+            nebo pro srovnání skutečné korunové částky podle převodu T212 – zda je lze použít místo kurzu ČNB, je
+            sporné, ověř si to u poradce.
           </p>
         </>
+      )}
+    </div>
+  );
+}
+
+const FX_LABEL: Record<FxMethod, string> = {
+  cnb: "Kurz ČNB",
+  broker: "Kurz T212",
+};
+
+function FxComparisonTable({ report, active }: { report: TaxReportData; active: FxMethod }) {
+  const { cnb, broker } = report.comparison;
+  const rows: { label: string; key: "gross_profit_czk" | "fees_czk" | "net_profit_czk" | "taxable_profit_czk" }[] = [
+    { label: "Hrubý zisk", key: "gross_profit_czk" },
+    { label: "Poplatky", key: "fees_czk" },
+    { label: "Čistý zisk", key: "net_profit_czk" },
+    { label: "Zisk ke zdanění", key: "taxable_profit_czk" },
+  ];
+  const head = (m: FxMethod) => `py-2 px-3 border-b border-ink text-right whitespace-nowrap ${
+    m === active ? "text-ink font-semibold" : "text-ink-soft font-medium"
+  }`;
+  return (
+    <div className="overflow-x-auto mb-4">
+      <table className="w-full text-[0.84rem] border-collapse">
+        <thead>
+          <tr>
+            <th className="text-left font-medium text-ink-soft text-xs pb-2 px-3 border-b border-ink">Srovnání přepočtu</th>
+            <th className={head("cnb")}>{FX_LABEL.cnb}</th>
+            <th className={head("broker")}>{FX_LABEL.broker}</th>
+            <th className="py-2 px-3 border-b border-ink text-right text-ink-soft font-medium whitespace-nowrap">
+              Rozdíl (T212 − ČNB)
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => {
+            const diff = broker[r.key] - cnb[r.key];
+            return (
+              <tr key={r.key}>
+                <td className="py-2 px-3 border-b border-line">{r.label}</td>
+                <td className="py-2 px-3 border-b border-line font-mono text-right">{czk(cnb[r.key])}</td>
+                <td className="py-2 px-3 border-b border-line font-mono text-right">{czk(broker[r.key])}</td>
+                <td className={`py-2 px-3 border-b border-line font-mono text-right ${Math.abs(diff) >= 1 ? "" : "text-ink-soft"}`}>
+                  {diff > 0 ? "+" : ""}
+                  {czk(diff)}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      {broker.fx_fallback_trades > 0 && (
+        <p className="text-[0.74rem] text-ink-soft mt-1.5 mb-0">
+          Kurz T212: {broker.fx_fallback_trades} obchodů nemá v CSV převod do Kč (vypořádány v USD/EUR), u nich je
+          použit kurz ČNB.
+        </p>
       )}
     </div>
   );
