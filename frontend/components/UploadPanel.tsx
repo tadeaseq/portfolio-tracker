@@ -38,16 +38,26 @@ export default function UploadPanel({ onUploaded }: { onUploaded: () => void }) 
     try {
       const res = await uploadT212Csv(accountId, files);
       const dupes = res.duplicates_skipped;
+      const unsupported = res.files.flatMap((f) => f.unsupported ?? []);
+      const details = [
+        ...(res.files.length > 1
+          ? res.files.map((f) => `${f.filename}: +${f.added}${f.duplicates > 0 ? `, ${f.duplicates} dup.` : ""}`)
+          : []),
+        ...(unsupported.length > 0
+          ? [
+              `⚠ ${unsupported.length} row${unsupported.length === 1 ? "" : "s"} the app can't account for ` +
+                "(merger, spin-off, transfer…) – results for these securities may be wrong:",
+              ...unsupported.map((u) => `${u.date ?? "?"} ${u.ticker || "–"}: ${u.action}`),
+            ]
+          : []),
+      ];
       setStatus({
         kind: "ok",
         text:
           `Added ${res.imported_transactions} new trade${res.imported_transactions === 1 ? "" : "s"}` +
           (dupes > 0 ? `, skipped ${dupes} duplicate${dupes === 1 ? "" : "s"}` : "") +
           ` → ${res.positions} open positions.`,
-        details:
-          res.files.length > 1
-            ? res.files.map((f) => `${f.filename}: +${f.added}${f.duplicates > 0 ? `, ${f.duplicates} dup.` : ""}`)
-            : undefined,
+        details: details.length > 0 ? details : undefined,
       });
       onUploaded();
     } catch (err) {

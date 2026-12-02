@@ -39,6 +39,9 @@ Rules used (simplified; not tax advice - always check your own situation)
         purchase is converted with the rate of its own day, a sale with the
         rate of the sale) - section 38 of the Income Tax Act. Pass any
         `rate_fn(currency, date) -> CZK per 1 unit`.
+      - "gfr": the unified yearly rate (jednotny kurz) - the engine treats it
+        like "cnb"; pass a `rate_fn` that returns the unified rate of the
+        date's year (an amount is converted with the rate of its own year).
       - "broker": the broker's own conversion of each trade (the CZK amount
         that was really paid / received). Whether that may be used instead of
         the CNB rate is disputed - this mode is for comparison. A trade
@@ -151,6 +154,10 @@ def _broker_rate(currency: str, trade_currency: str, rate: float | None) -> floa
     return None  # a fee in yet another currency: no broker rate for it
 
 
+def _rate_of(czk: float, amount: float) -> float | None:
+    return round(czk / amount, 6) if amount else None
+
+
 def _kc(x: float) -> str:
     return f"{x:,.0f}".replace(",", " ") + " Kč"
 
@@ -234,7 +241,7 @@ def compute_tax_report(
     limit_includes_time_test_sales: bool = True,
     fx_method: str = "cnb",
 ) -> dict:
-    if fx_method not in ("cnb", "broker"):
+    if fx_method not in ("cnb", "gfr", "broker"):
         raise ValueError(f"unknown fx_method {fx_method!r}")
     raw, unmatched = match_fifo(trades)
 
@@ -275,6 +282,11 @@ def compute_tax_report(
             {
                 "sale_id": s.sale.id,
                 "ticker": s.sale.ticker,
+                "isin": s.sale.isin,
+                "currency": s.sale.currency,
+                "sale_price": s.sale.price,
+                "buy_price": s.unit_price,
+                "buy_currency": s.lot.currency,
                 "sold_on": sold_on,
                 "bought_on": bought_on,
                 "quantity": s.qty,
@@ -410,6 +422,14 @@ def compute_tax_report(
             "fees_czk": _r(s["fees"]),
             "gross_czk": _r(s["gross"]),
             "net_czk": _r(s["net"]),
+            "isin": s["isin"],
+            "currency": s["currency"],
+            "sale_price": s["sale_price"],
+            "buy_price": round(s["buy_price"], 6),
+            "buy_currency": s["buy_currency"],
+            # the rates the amounts were converted with (CZK per 1 unit)
+            "sale_rate": _rate_of(s["proceeds"], s["quantity"] * s["sale_price"]),
+            "buy_rate": _rate_of(s["cost"], s["quantity"] * s["buy_price"]),
         }
         for s in sorted(period, key=lambda s: (s["sold_on"], s["ticker"], s["bought_on"]))
     ]

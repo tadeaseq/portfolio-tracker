@@ -11,6 +11,12 @@ payments, dividends, deposits...). Only these rows are kept:
                                   disappear, the new ones appear; the pair is
                                   used to rescale open lots)
 
+Cash rows (deposits, interest, card payments, dividends, currency conversions,
+ADR fees...) are skipped on purpose: they don't change how many shares you
+hold. Every OTHER row is returned as an `UnsupportedRow` - a merger, spin-off,
+ticker change, share transfer or any action T212 adds later would change the
+holding without the app knowing how, so the user must be warned about it.
+
 For every kept row the broker's own trade `ID` and every fee column are read.
 A fee column is any column that has a matching "Currency (<column>)" next to
 it and looks like a fee/tax on the trade, e.g. "Currency conversion fee",
@@ -25,6 +31,18 @@ from datetime import UTC, datetime
 
 TRADE_SIDES = ("BUY", "SELL")
 SPLIT_SIDES = ("SPLIT_OUT", "SPLIT_IN")
+
+# rows that never change a share holding (compared in lower case)
+CASH_ACTIONS = {
+    "deposit", "withdrawal", "interest on cash", "lending interest", "card debit", "card credit",
+    "spending cashback", "cashback", "currency conversion", "adr fee", "new card cost",
+}
+
+
+def is_cash_action(action: str) -> bool:
+    a = action.strip().lower()
+    return a in CASH_ACTIONS or a.startswith("dividend")
+
 
 _FEE_NAME = re.compile(r"fee|duty|transaction tax|commission|levy|\bftt\b", re.IGNORECASE)
 _NOT_A_TRADE_FEE = re.compile(r"deposit|withholding|conversion from|conversion to|merchant", re.IGNORECASE)
@@ -51,6 +69,18 @@ class ParsedTrade:
         """Fees that are in the same currency as the price. Other currencies
         are never added to it (the per-fee rows keep everything exactly)."""
         return sum(a for _, a, c in self.fees if c == self.currency)
+
+
+@dataclass
+class UnsupportedRow:
+    """A row the app can't account for, e.g. a merger or a spin-off."""
+
+    action: str
+    ticker: str
+    isin: str
+    executed_at: datetime | None
+    quantity: float | None
+    external_id: str
 
 
 def _side_of(action: str) -> str | None:
@@ -98,6 +128,11 @@ def fee_columns(header: list[str]) -> list[str]:
 
 
 def parse_t212_trades(file_path: str) -> list[ParsedTrade]:
+    return parse_t212(file_path)[0]
+
+
+def parse_t212(file_path: str) -> tuple[list[ParsedTrade], list[UnsupportedRow]]:
+    """The trades of an export, plus the rows that affect a security but aren't understood."""
     with open(file_path, newline="", encoding="utf-8-sig") as f:
         reader = csv.DictReader(f)
         header = reader.fieldnames or []
@@ -113,16 +148,41 @@ def parse_t212_trades(file_path: str) -> list[ParsedTrade]:
 
         fee_cols = fee_columns(header)
         trades: list[ParsedTrade] = []
+        unsupported: list[UnsupportedRow] = []
+
+        def skip(row) -> None:
+            try:
+                when = _parse_time(row[time_col])
+            except (ValueError, KeyError):
+                when = None
+            try:
+                qty = _num(row.get("No. of shares"))
+            except ValueError:
+                qty = None
+            unsupported.append(
+                UnsupportedRow(
+                    action=(row.get("Action") or "").strip(),
+                    ticker=(row.get("Ticker") or "").strip(),
+                    isin=(row.get("ISIN") or "").strip(),
+                    executed_at=when,
+                    quantity=qty,
+                    external_id=(row.get("ID") or "").strip(),
+                )
+            )
 
         for row in reader:
-            side = _side_of(row.get("Action") or "")
+            action = row.get("Action") or ""
+            side = _side_of(action)
             if side is None:
+                if not is_cash_action(action):
+                    skip(row)
                 continue
 
             ticker = (row.get("Ticker") or "").strip()
             qty = _num(row.get("No. of shares"))
             price = _num(row.get("Price / share"))
             if not ticker or qty is None or price is None:
+                skip(row)  # a trade row we can't read
                 continue
 
             fees = []
@@ -154,7 +214,7 @@ def parse_t212_trades(file_path: str) -> list[ParsedTrade]:
                 )
             )
 
-    return trades
+    return trades, unsupported
 
 
 # --- positions ---------------------------------------------------------------

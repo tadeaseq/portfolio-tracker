@@ -1,9 +1,13 @@
 """
-Exchange rates for the tax report: CNB ("daily rate", denni kurz).
+Exchange rates for the tax report: CNB daily rate (denni kurz) and the
+unified yearly rate (jednotny kurz) of the Finance Administration (GFR).
 
-Czech tax law lets you convert every income / expense either with the CNB
-rate of the day it happened (this module) or with the single yearly rate
-published by the Finance Administration - not a mix within one tax year.
+Czech tax law (section 38) lets you convert every income / expense either with
+the CNB rate of the day it happened or with the unified rate of the year - not
+a mix within one tax year. The unified rate is the arithmetic mean of the CNB
+rates for the last business day of each month of the year, which GFR publishes
+rounded to 2 decimals per the quoted quantity (1 USD, 100 HUF...); it is
+computed here from the same CNB data (see FxService.unified_rate).
 
 How rates are obtained
   * the CNB publishes one text file per year with every business day and
@@ -24,7 +28,7 @@ from datetime import UTC, date, datetime, timedelta
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.models.tax_models import FxRate, FxYearLoaded
+from app.models.tax_models import FxRate, FxUnit, FxYearLoaded
 
 CNB_YEAR_URLS = [
     # English site (documented format)
@@ -118,6 +122,23 @@ def parse_cnb_year_txt(text: str) -> list[tuple[date, str, float]]:
     return rows
 
 
+def parse_cnb_units(text: str) -> dict[str, float]:
+    """Quoted quantity of each currency from the header line(s): {"USD": 1, "HUF": 100, ...}."""
+    units: dict[str, float] = {}
+    for line in text.splitlines():
+        parts = [p.strip() for p in line.strip().split("|")]
+        if parts[0].lower() not in ("date", "datum"):
+            continue
+        for cell in parts[1:]:
+            tokens = cell.split()
+            if len(tokens) == 2:
+                try:
+                    units[tokens[1].upper()] = float(tokens[0].replace(",", "."))
+                except ValueError:
+                    continue
+    return units
+
+
 # --- download ---------------------------------------------------------------
 
 def fetch_year_text(year: int) -> str:
@@ -143,8 +164,10 @@ def fetch_year_text(year: int) -> str:
 
 # --- storage + lookup -------------------------------------------------------
 
-def store_year(db: Session, year: int, rows: list[tuple[date, str, float]]) -> None:
-    """Replace everything stored for `year` with `rows`."""
+def store_year(
+    db: Session, year: int, rows: list[tuple[date, str, float]], units: dict[str, float] | None = None
+) -> None:
+    """Replace everything stored for `year` with `rows`; remember the quoted `units`."""
     start, end = date(year, 1, 1), date(year, 12, 31)
     if db.bind is not None and db.bind.dialect.name == "postgresql":
         # two requests loading the same year must not insert the same rows at once;
@@ -161,6 +184,12 @@ def store_year(db: Session, year: int, rows: list[tuple[date, str, float]]) -> N
         db.add(marker)
     marker.max_date = max(in_year) if in_year else None
     marker.loaded_at = _utcnow()
+    for code, quantity in (units or {}).items():
+        unit = db.get(FxUnit, code)
+        if unit is None:
+            db.add(FxUnit(currency=code, quantity=quantity))
+        else:
+            unit.quantity = quantity
     db.commit()
 
 
@@ -173,6 +202,7 @@ class FxService:
         self.today = today or _utcnow().date()
         self._years: set[int] = set()
         self._series: dict[str, tuple[list[date], list[float]]] = {}
+        self._unified: dict[tuple[str, int], tuple[float, int]] = {}
 
     # -- loading
     def _needs_download(self, year: int, wanted: date) -> bool:
@@ -190,11 +220,7 @@ class FxService:
 
     def _ensure_year(self, year: int, wanted: date) -> None:
         if self._needs_download(year, wanted):
-            rows = parse_cnb_year_txt(self.fetch(year))
-            if not rows:
-                raise FxUnavailable(f"Soubor kurzů ČNB pro rok {year} je prázdný nebo v neznámém formátu.")
-            store_year(self.db, year, rows)
-            self._years.discard(year)
+            self._download(year)
         if year not in self._years:
             start, end = date(year, 1, 1), date(year, 12, 31)
             for r in self.db.query(FxRate).filter(FxRate.rate_date >= start, FxRate.rate_date <= end):
@@ -209,6 +235,14 @@ class FxService:
                 ds = sorted(seen)
                 self._series[code] = (ds, [seen[d] for d in ds])
             self._years.add(year)
+
+    def _download(self, year: int) -> None:
+        text = self.fetch(year)
+        rows = parse_cnb_year_txt(text)
+        if not rows:
+            raise FxUnavailable(f"Soubor kurzů ČNB pro rok {year} je prázdný nebo v neznámém formátu.")
+        store_year(self.db, year, rows, parse_cnb_units(text))
+        self._years.discard(year)
 
     def _lookup(self, code: str, d: date) -> float | None:
         dates, rates = self._series.get(code, ([], []))
@@ -240,3 +274,53 @@ class FxService:
         if found is None:
             raise FxUnavailable(f"Kurz ČNB pro měnu {code} k datu {d.isoformat()} není k dispozici.")
         return found
+
+    def unified_rate(self, currency: str, year: int) -> tuple[float, int]:
+        """
+        The unified rate (jednotny kurz) of `year`: CZK per 1 unit, and how many
+        month-ends it is based on (12 for a finished year; fewer = an estimate for
+        a year that is still running, whose rate GFR has not published yet).
+
+        Mean of the CNB rates valid on the last day of each month, rounded to
+        2 decimals per the quoted quantity - the way GFR publishes it.
+        """
+        code = currency.strip().upper()
+        if code == "CZK":
+            return 1.0, 12
+        if code == "GBX":
+            rate, months = self.unified_rate("GBP", year)
+            return rate / 100.0, months
+        if (code, year) in self._unified:
+            return self._unified[(code, year)]
+
+        self._ensure_year(year, date(year, 12, 31))
+        marker = self.db.get(FxYearLoaded, str(year))
+        newest = marker.max_date if marker else None
+        month_ends = [
+            date(year, m + 1, 1) - timedelta(days=1) if m < 12 else date(year, 12, 31)
+            for m in range(1, 13)
+        ]
+        # a month counts once it is over (its last rate is final then) or the rates cover its end
+        done = [d for d in month_ends if d < self.today or (newest is not None and d <= newest)]
+        if newest is None:
+            done = []
+        if not done:
+            raise FxUnavailable(f"Jednotný kurz {code} za rok {year} zatím nejde spočítat – chybí kurzy ČNB.")
+        values = [self._lookup(code, d) for d in done]
+        if any(v is None for v in values):
+            raise FxUnavailable(f"Kurz ČNB pro měnu {code} v roce {year} není k dispozici.")
+        quantity = self._quantity(code, year)
+        mean = sum(values) / len(values)
+        result = (round(mean * quantity, 2) / quantity, len(done))
+        self._unified[(code, year)] = result
+        return result
+
+    def _quantity(self, code: str, year: int) -> float:
+        unit = self.db.get(FxUnit, code)
+        if unit is None:  # stored before the quantities were kept: download the year again
+            try:
+                self._download(year)
+            except FxUnavailable:
+                return 1.0
+            unit = self.db.get(FxUnit, code)
+        return unit.quantity if unit else 1.0

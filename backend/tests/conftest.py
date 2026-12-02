@@ -64,13 +64,13 @@ def db():
     session.close()
 
 
-def fx_override(fetch):
+def fx_override(fetch, today=None):
     """dependency_overrides entry: an FxService with its own, properly closed session."""
 
     def provide():
         session = SessionLocal()
         try:
-            yield FxService(session, fetch=fetch)
+            yield FxService(session, fetch=fetch, today=today)
         finally:
             session.close()
 
