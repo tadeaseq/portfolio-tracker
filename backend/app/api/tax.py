@@ -1,10 +1,11 @@
 from collections import defaultdict
 from datetime import date
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from sqlalchemy.orm import Session
 
-from app.core.database import get_db
+from app.api.deps import DbSession
 from app.models.models import BrokerAccount, BrokerType, Transaction
 from app.models.tax_models import TradeDetail, TransactionFee
 from app.services.fx import FxService, FxUnavailable, parse_cnb_year_txt, store_year
@@ -13,7 +14,8 @@ from app.services.tax_report import TradeRecord, compute_tax_report
 
 router = APIRouter(prefix="/tax", tags=["tax"])
 
-def get_fx_service(db: Session = Depends(get_db)) -> FxService:
+
+def get_fx_service(db: DbSession) -> FxService:
     # tests replace this via app.dependency_overrides
     return FxService(db)
 
@@ -60,17 +62,19 @@ def load_trade_records(db: Session) -> tuple[list[TradeRecord], int]:
 
 @router.get("/report")
 def tax_report(
-    date_from: date = Query(..., description="First day of the period (sale date)"),
-    date_to: date = Query(..., description="Last day of the period (sale date)"),
-    time_test_years: float = Query(3.0, ge=0, le=50),
-    value_limit: float = Query(100_000.0, ge=0),
-    limit_includes_time_test_sales: bool = Query(
-        True,
-        description="Count also sales exempt by the time test towards the yearly limit "
-        "(strict reading, default) or only the sales that failed it (lenient).",
-    ),
-    db: Session = Depends(get_db),
-    fx: FxService = Depends(get_fx_service),
+    date_from: Annotated[date, Query(description="First day of the period (sale date)")],
+    date_to: Annotated[date, Query(description="Last day of the period (sale date)")],
+    db: DbSession,
+    fx: Annotated[FxService, Depends(get_fx_service)],
+    time_test_years: Annotated[float, Query(ge=0, le=50)] = 3.0,
+    value_limit: Annotated[float, Query(ge=0)] = 100_000.0,
+    limit_includes_time_test_sales: Annotated[
+        bool,
+        Query(
+            description="Count also sales exempt by the time test towards the yearly limit "
+            "(strict reading, default) or only the sales that failed it (lenient)."
+        ),
+    ] = True,
 ):
     if date_to < date_from:
         raise HTTPException(status_code=422, detail="Konec období je před jeho začátkem.")
@@ -104,8 +108,8 @@ def tax_report(
 
 @router.post("/fx/upload")
 async def upload_fx_year(
-    file: UploadFile = File(..., description="CNB yearly rates (year.txt)"),
-    db: Session = Depends(get_db),
+    file: Annotated[UploadFile, File(description="CNB yearly rates (year.txt)")],
+    db: DbSession,
 ):
     """Manual fallback when the server can't reach cnb.cz: upload the yearly file."""
     text = (await file.read()).decode("utf-8", errors="replace")

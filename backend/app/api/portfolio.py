@@ -2,11 +2,12 @@ import os
 import shutil
 import tempfile
 from collections import Counter
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
-from sqlalchemy.orm import Session
+from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 
-from app.core.database import get_db
+from app.api.deps import DbSession
+from app.api.tax import router as tax_router
 from app.models.models import BrokerAccount, BrokerType, Position, Transaction, gen_uuid
 from app.models.schemas import (
     BrokerAccountOut,
@@ -15,18 +16,21 @@ from app.models.schemas import (
     PositionOut,
     TransactionOut,
 )
-from app.api.tax import router as tax_router
 from app.models.tax_models import TradeDetail, TransactionFee
 from app.services.lots import LotMethod, compute_open_lots
 from app.services.securities import infer_isins
-from app.services.t212_trades import ParsedTrade, parse_t212_trades, positions_from_trades
+from app.services.t212_trades import (
+    ParsedTrade,
+    parse_t212_trades,
+    positions_from_trades,
+)
 
 router = APIRouter(prefix="/portfolio", tags=["portfolio"])
 router.include_router(tax_router)
 
 
 @router.get("", response_model=PortfolioSummary)
-def get_portfolio(db: Session = Depends(get_db)):
+def get_portfolio(db: DbSession):
     """
     Returns the aggregated portfolio across all broker accounts.
     NOTE: for the MVP this ignores auth/user scoping - add a
@@ -48,7 +52,7 @@ def get_portfolio(db: Session = Depends(get_db)):
 
 
 @router.get("/transactions", response_model=list[TransactionOut])
-def get_transactions(db: Session = Depends(get_db)):
+def get_transactions(db: DbSession):
     """
     Raw buy/sell history across all broker accounts, newest first.
     Used by the frontend to plot buy markers on the value chart.
@@ -76,8 +80,10 @@ def get_transactions(db: Session = Depends(get_db)):
 
 @router.get("/lots", response_model=list[LotOut])
 def get_lots(
-    method: LotMethod = Query(LotMethod.FIFO, description="Which shares count as sold first"),
-    db: Session = Depends(get_db),
+    db: DbSession,
+    method: Annotated[
+        LotMethod, Query(description="Which shares count as sold first")
+    ] = LotMethod.FIFO,
 ):
     """
     Still-open purchase lots, broken out by original buy date, computed by
@@ -116,7 +122,7 @@ def get_lots(
 
 
 @router.get("/accounts", response_model=list[BrokerAccountOut])
-def get_accounts(db: Session = Depends(get_db)):
+def get_accounts(db: DbSession):
     """Connected broker accounts (the UI needs an id to upload a CSV to)."""
     accounts = db.query(BrokerAccount).order_by(BrokerAccount.created_at).all()
     return [
@@ -149,8 +155,8 @@ def _dedupe_key(tx, external_id: str) -> tuple:
 @router.post("/upload/t212")
 async def upload_t212_csv(
     broker_account_id: str,
-    file: list[UploadFile] = File(..., description="One or more Trading212 CSV exports"),
-    db: Session = Depends(get_db),
+    file: Annotated[list[UploadFile], File(description="One or more Trading212 CSV exports")],
+    db: DbSession,
 ):
     """
     Upload one or more Trading212 export CSVs (T212 caps the export size, so

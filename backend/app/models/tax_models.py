@@ -12,7 +12,7 @@ startup creates them without any migration.
 """
 
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 
 from sqlalchemy import Column, Date, DateTime, Float, ForeignKey, String
 from sqlalchemy.dialects.postgresql import UUID
@@ -62,4 +62,4 @@ class FxYearLoaded(Base):
 
     year = Column(String, primary_key=True)
     max_date = Column(Date, nullable=True)
-    loaded_at = Column(DateTime, default=datetime.utcnow)
+    loaded_at = Column(DateTime, default=lambda: datetime.now(UTC).replace(tzinfo=None))  # naive UTC

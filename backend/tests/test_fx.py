@@ -1,12 +1,12 @@
 import threading
-from datetime import date, datetime, timedelta
+from datetime import date
 
 import pytest
+from conftest import fake_cnb_year, postgres_only, utc
 
 from app.core.database import SessionLocal
 from app.models.tax_models import FxYearLoaded
 from app.services.fx import FxService, FxUnavailable, parse_cnb_year_txt, store_year
-from conftest import fake_cnb_year, postgres_only
 
 
 def test_parse_english_and_czech_formats():
@@ -32,7 +32,7 @@ def test_year_loaded_during_the_year_is_refreshed_after_new_year(db):
     assert fx.rate("USD", date(2026, 9, 30)) == 21
     # March 2027: the stored year ends on 30 Sep, the file is complete now
     marker = db.get(FxYearLoaded, "2026")
-    marker.loaded_at = datetime(2026, 10, 1)
+    marker.loaded_at = utc(2026, 10, 1)
     db.commit()
     fx2 = FxService(db, fetch=lambda y: full, today=date(2027, 3, 1))
     assert fx2.rate("USD", date(2026, 12, 15)) == 25
@@ -47,7 +47,7 @@ def test_a_year_downloaded_after_it_ended_is_not_downloaded_again(db):
 
     FxService(db, fetch=fetch, today=date(2027, 3, 1)).rate("USD", date(2026, 12, 30))
     marker = db.get(FxYearLoaded, "2026")
-    marker.loaded_at = datetime(2027, 1, 5)  # downloaded well after the year ended
+    marker.loaded_at = utc(2027, 1, 5)  # downloaded well after the year ended
     db.commit()
     FxService(db, fetch=fetch, today=date(2027, 3, 2)).rate("USD", date(2026, 12, 31))
     assert calls == [2026]

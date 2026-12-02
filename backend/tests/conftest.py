@@ -12,20 +12,26 @@ something on Postgres and are skipped there.
 
 import os
 import tempfile
+from datetime import UTC, datetime
 
 _default = "sqlite:///" + os.path.join(tempfile.mkdtemp(), "test.db")
 os.environ["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL") or _default
 
-import pytest  # noqa: E402
-from fastapi.testclient import TestClient  # noqa: E402
+import pytest
+from fastapi.testclient import TestClient
 
-from app.api.tax import get_fx_service  # noqa: E402
-from app.core.database import Base, SessionLocal, engine  # noqa: E402
-from app.main import app  # noqa: E402
-from app.models.models import BrokerAccount, BrokerType, User  # noqa: E402
-from app.services.fx import FxService  # noqa: E402
+from app.api.tax import get_fx_service
+from app.core.database import Base, SessionLocal, engine
+from app.main import app
+from app.models.models import BrokerAccount, BrokerType, User
+from app.services.fx import FxService
 
 IS_POSTGRES = engine.dialect.name == "postgresql"
+
+
+def utc(*args: int) -> datetime:
+    """A naive UTC datetime, the way the app stores times (utc(2026, 3, 1, 10))."""
+    return datetime(*args, tzinfo=UTC).replace(tzinfo=None)
 postgres_only = pytest.mark.skipif(not IS_POSTGRES, reason="needs Postgres (set TEST_DATABASE_URL)")
 
 FAKE_RATES = {"CHF": 27.0, "EUR": 25.0, "GBP": 29.0, "USD": 22.0}

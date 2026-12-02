@@ -42,9 +42,9 @@ Rules used (simplified; not tax advice - always check your own situation)
 """
 
 from collections import defaultdict, deque
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
-from typing import Callable
+from datetime import UTC, date, datetime
 from zoneinfo import ZoneInfo
 
 from app.services.securities import pair_splits
@@ -108,7 +108,7 @@ class _RawSlice:
 
 def local_date(dt: datetime) -> date:
     """Czech calendar day of a naive-UTC timestamp."""
-    return dt.replace(tzinfo=timezone.utc).astimezone(PRAGUE).date()
+    return dt.replace(tzinfo=UTC).astimezone(PRAGUE).date()
 
 
 def add_years(d: date, years: int) -> date:
@@ -120,7 +120,7 @@ def add_years(d: date, years: int) -> date:
 
 def time_test_met(bought: date, sold: date, years: float) -> bool:
     if abs(years - round(years)) < 1e-9:
-        return sold > add_years(bought, int(round(years)))
+        return sold > add_years(bought, round(years))
     return (sold - bought).days > years * 365.25
 
 
