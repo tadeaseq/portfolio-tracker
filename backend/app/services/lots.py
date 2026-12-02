@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
 
+from app.services.securities import pair_splits
+
 
 class LotMethod(str, Enum):
     FIFO = "fifo"
@@ -45,24 +47,28 @@ def compute_open_lots(transactions: list, method: LotMethod, key=None) -> list[L
     """
     key = key or (lambda t: t.ticker)
     by_ticker: dict[str, list[Lot]] = {}
-    pending_split: dict[tuple, float] = {}
+    splits = pair_splits(transactions, key=key)
     rank = {"SPLIT_OUT": 0, "SPLIT_IN": 1, "BUY": 2, "SELL": 3}
 
     for tx in sorted(transactions, key=lambda t: (t.executed_at, rank.get(t.side, 2))):
         k = key(tx)
         account = getattr(tx, "broker_account_id", "") or ""
         lots = by_ticker.setdefault(k, [])
-        if tx.side == "SPLIT_OUT":
-            pending_split[(k, account)] = tx.quantity
+        if tx.side == "SPLIT_OUT":  # handled together with its SPLIT_IN (pair_splits)
             continue
         if tx.side == "SPLIT_IN":
-            old = pending_split.pop((k, account), 0.0)
-            if old > 1e-9:
-                factor = tx.quantity / old
-                for lot in lots:  # each account reports its own split rows
-                    if lot.account_id == account:  # same holding: date is kept
-                        lot.quantity *= factor
-                        lot.price /= factor
+            old_key, old_qty = splits.get(id(tx), (None, 0.0))
+            if old_qty > 1e-9:
+                factor = tx.quantity / old_qty
+                old_lots = by_ticker.setdefault(old_key, [])
+                # each account reports its own split rows; same holding, date is kept
+                moved = [lot for lot in old_lots if lot.account_id == account]
+                for lot in moved:
+                    lot.quantity *= factor
+                    lot.price /= factor
+                if old_key != k:  # a reverse split can change the ISIN
+                    by_ticker[old_key] = [x for x in old_lots if x.account_id != account]
+                    by_ticker[k] = sorted([*lots, *moved], key=lambda x: x.bought_at)
             continue
         if tx.side == "BUY":
             lots.append(Lot(tx.ticker, tx.quantity, tx.price, tx.currency, tx.executed_at, account))

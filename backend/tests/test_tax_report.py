@@ -221,3 +221,75 @@ def test_lots_and_report_agree_on_the_purchase_date(client, db):
     assert [s["bought_on"] for s in sl] == ["2020-01-01"]  # FIFO across both accounts
     lots = client.get("/portfolio/lots?method=fifo").json()
     assert len(lots) == 1 and lots[0]["bought_at"].startswith("2025-01-01")  # the other lot is what is left
+
+
+# ---- old rows without ISIN, splits that change the ISIN -----------------------
+
+def test_old_rows_without_isin_pair_with_new_rows(client, db):
+    from app.models.tax_models import TradeDetail, TransactionFee
+
+    acc = make_account(db)
+    upload(client, acc, csv_bytes([row("Market buy", "2021-03-01 10:00:00", "AAPL", "10", "100", id="B1", isin="US1")]))
+    db.query(TransactionFee).delete()
+    db.query(TradeDetail).delete()
+    db.commit()  # the buy is now a row of the old version: no ISIN
+    upload(client, acc, csv_bytes([row("Market sell", "2024-05-01 10:00:00", "AAPL", "4", "150", id="S1", isin="US1")]))
+
+    r = client.get("/portfolio/tax/report?date_from=2024-01-01&date_to=2024-12-31").json()
+    assert [s["bought_on"] for s in r["slices"]] == ["2021-03-01"]
+    assert not any(w["code"] == "unmatched_sales" for w in r["warnings"])
+    lots = client.get("/portfolio/lots?method=fifo").json()
+    position = client.get("/portfolio").json()["positions"][0]
+    assert sum(lot["quantity"] for lot in lots) == position["quantity"] == 6
+
+
+def test_reverse_split_that_changes_isin_and_ticker():
+    old, new = dict(isin="US_OLD", account="A"), dict(isin="US_NEW", account="A")
+    tr = [
+        R("b", "XXX", "BUY", 30, 10, "USD", datetime(2025, 1, 1), **old),
+        R("o", "XXX", "SPLIT_OUT", 30, 6, "USD", datetime(2025, 6, 1), **old),
+        R("i", "XXXN", "SPLIT_IN", 1, 180, "USD", datetime(2025, 6, 1), **new),  # 1:30
+        R("s", "XXXN", "SELL", 1, 300, "USD", datetime(2025, 9, 1), **new),
+    ]
+    r = report(tr, year=2025, value_limit=0)
+    assert r["warnings"] == [] and len(r["slices"]) == 1
+    sl = r["slices"][0]
+    assert sl["quantity"] == 1 and sl["cost_czk"] == 30 * 10 * 22 and sl["bought_on"] == "2025-01-01"
+
+
+def test_two_splits_at_the_same_moment_are_not_mixed_up():
+    kw = dict(account="A")
+    tr = [
+        R("b1", "AAA", "BUY", 10, 10, "USD", datetime(2025, 1, 1), isin="I1", **kw),
+        R("b2", "BBB", "BUY", 10, 10, "USD", datetime(2025, 1, 1), isin="I2", **kw),
+        R("o1", "AAA", "SPLIT_OUT", 10, 1, "USD", datetime(2025, 6, 1), isin="I1", **kw),
+        R("o2", "BBB", "SPLIT_OUT", 10, 1, "USD", datetime(2025, 6, 1), isin="I2", **kw),
+        R("i2", "BBB", "SPLIT_IN", 30, 1, "USD", datetime(2025, 6, 1), isin="I2", **kw),  # 1:3
+        R("i1", "AAA", "SPLIT_IN", 20, 1, "USD", datetime(2025, 6, 1), isin="I1", **kw),  # 1:2
+        R("s1", "AAA", "SELL", 20, 5, "USD", datetime(2025, 9, 1), isin="I1", **kw),
+        R("s2", "BBB", "SELL", 30, 10 / 3, "USD", datetime(2025, 9, 1), isin="I2", **kw),
+    ]
+    r = report(tr, year=2025, value_limit=0)
+    assert r["warnings"] == []
+    assert {s["ticker"]: s["quantity"] for s in r["slices"]} == {"AAA": 20, "BBB": 30}
+    assert abs(r["summary"]["gross_profit_czk"]) < 0.01  # both sold at the split-adjusted cost
+
+
+def test_lots_and_positions_follow_a_split_that_changes_the_ticker():
+    from types import SimpleNamespace as T
+
+    from app.services.lots import LotMethod, compute_open_lots
+    from app.services.t212_trades import positions_from_trades
+
+    rows = [
+        T(id="b", ticker="XXX", side="BUY", quantity=30, price=10, currency="USD",
+          executed_at=datetime(2025, 1, 1), broker_account_id="A"),
+        T(id="o", ticker="XXX", side="SPLIT_OUT", quantity=30, price=6, currency="USD",
+          executed_at=datetime(2025, 6, 1), broker_account_id="A"),
+        T(id="i", ticker="XXXN", side="SPLIT_IN", quantity=1, price=180, currency="USD",
+          executed_at=datetime(2025, 6, 1), broker_account_id="A"),
+    ]
+    lots = compute_open_lots(rows, LotMethod.FIFO)
+    assert [(lot.quantity, lot.price, lot.bought_at) for lot in lots] == [(1, 300, datetime(2025, 1, 1))]
+    pos = positions_from_trades(rows)
+    assert list(pos) == ["XXXN"] and pos["XXXN"]["quantity"] == 1 and pos["XXXN"]["avg_price"] == 300

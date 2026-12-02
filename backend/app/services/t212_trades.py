@@ -156,10 +156,14 @@ def positions_from_trades(trades: list) -> dict:
     A split pair rescales the open position: quantity grows/shrinks by the
     split factor and the average price moves the opposite way.
     """
+    from app.services.securities import pair_splits
+
     positions: dict[str, dict] = {}
-    pending_split: dict[str, float] = {}
+    splits = pair_splits(trades, key=lambda t: t.ticker)
 
     for tx in sorted(trades, key=lambda t: (t.executed_at, _RANK.get(t.side, 2))):
+        if tx.side == "SPLIT_OUT":  # handled together with its SPLIT_IN (pair_splits)
+            continue
         pos = positions.setdefault(
             tx.ticker, {"quantity": 0.0, "avg_price": 0.0, "currency": tx.currency}
         )
@@ -169,13 +173,17 @@ def positions_from_trades(trades: list) -> dict:
             pos["avg_price"] = total_cost / pos["quantity"] if pos["quantity"] else 0.0
         elif tx.side == "SELL":
             pos["quantity"] -= tx.quantity
-        elif tx.side == "SPLIT_OUT":
-            pending_split[tx.ticker] = tx.quantity
         elif tx.side == "SPLIT_IN":
-            old = pending_split.pop(tx.ticker, 0.0)
-            if old > 1e-9 and pos["quantity"] > 1e-9:
-                factor = tx.quantity / old
-                pos["quantity"] *= factor
-                pos["avg_price"] /= factor
+            old_ticker, old_qty = splits.get(id(tx), (None, 0.0))
+            old_pos = positions.get(old_ticker)
+            if old_qty > 1e-9 and old_pos and old_pos["quantity"] > 1e-9:
+                factor = tx.quantity / old_qty
+                qty, avg = old_pos["quantity"] * factor, old_pos["avg_price"] / factor
+                if old_ticker != tx.ticker:  # the ticker changed with the split
+                    del positions[old_ticker]
+                    cost = pos["quantity"] * pos["avg_price"] + qty * avg
+                    qty += pos["quantity"]
+                    avg = cost / qty
+                pos["quantity"], pos["avg_price"] = qty, avg
 
     return {k: v for k, v in positions.items() if v["quantity"] > 1e-6}

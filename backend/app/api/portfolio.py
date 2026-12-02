@@ -18,6 +18,7 @@ from app.models.schemas import (
 from app.api.tax import router as tax_router
 from app.models.tax_models import TradeDetail, TransactionFee
 from app.services.lots import LotMethod, compute_open_lots
+from app.services.securities import infer_isins
 from app.services.t212_trades import ParsedTrade, parse_t212_trades, positions_from_trades
 
 router = APIRouter(prefix="/portfolio", tags=["portfolio"])
@@ -89,7 +90,9 @@ def get_lots(
     """
     accounts = {a.id: a for a in db.query(BrokerAccount).all()}
     txs = db.query(Transaction).all()
-    isin_of = {d.transaction_id: d.isin for d in db.query(TradeDetail) if d.isin}
+    t212_accounts = {a.id for a in accounts.values() if a.broker_type == BrokerType.T212}
+    details = {d.transaction_id: d for d in db.query(TradeDetail)}
+    isin_of = infer_isins(txs, details, t212_accounts)
 
     # same security = same ISIN (falls back to the ticker for rows without one),
     # matched across all accounts - the same way the tax report does it
@@ -238,11 +241,18 @@ async def upload_t212_csv(
                 if legacy[k] > 0:  # same trade stored by the old version: upgrade it
                     row = legacy_rows[k].pop()
                     legacy[k] -= 1
+                    have_content[k] += 1
                     known_ids.add(tr.external_id)
                     add_details(row.id, tr)
                     continue
                 known_ids.add(tr.external_id)
             else:
+                if legacy[k] > 0:  # also without an ID: upgrade the old row
+                    row = legacy_rows[k].pop()
+                    legacy[k] -= 1
+                    have_content[k] += 1
+                    add_details(row.id, tr)
+                    continue
                 if allowance[k] <= 0:
                     continue
                 allowance[k] -= 1

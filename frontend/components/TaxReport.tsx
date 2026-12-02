@@ -14,10 +14,13 @@ const czk = (n: number) =>
 
 const signClass = (n: number) => (n > 0 ? "text-gain" : n < 0 ? "text-loss" : "text-ink");
 
-function parseNumber(text: string): number | null {
+function parseNumber(text: string, max = Infinity): number | null {
   const n = Number(text.replace(",", "."));
-  return text.trim() !== "" && Number.isFinite(n) && n >= 0 ? n : null;
+  return text.trim() !== "" && Number.isFinite(n) && n >= 0 && n <= max ? n : null;
 }
+
+// the backend accepts 0-50 years for the time test
+const MAX_TIME_TEST_YEARS = 50;
 
 const iso = (d: Date) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -36,7 +39,7 @@ export default function TaxReport({ refreshKey = 0 }: { refreshKey?: number }) {
   const [showSlices, setShowSlices] = useState(false);
 
   const years = useMemo(() => [thisYear, thisYear - 1, thisYear - 2, thisYear - 3], [thisYear]);
-  const timeTestYears = parseNumber(timeTestText);
+  const timeTestYears = parseNumber(timeTestText, MAX_TIME_TEST_YEARS);
   const valueLimit = parseNumber(limitText);
   const valid = dateFrom !== "" && dateTo !== "" && dateFrom <= dateTo;
   const ready = valid && timeTestYears !== null && valueLimit !== null;
@@ -137,6 +140,7 @@ export default function TaxReport({ refreshKey = 0 }: { refreshKey?: number }) {
           <input
             type="number"
             min={0}
+            max={MAX_TIME_TEST_YEARS}
             step={0.5}
             value={timeTestText}
             onChange={(e) => setTimeTestText(e.target.value)}
@@ -171,7 +175,9 @@ export default function TaxReport({ refreshKey = 0 }: { refreshKey?: number }) {
 
       {!valid && <p className="text-[0.82rem] text-loss">Konec období musí být po jeho začátku.</p>}
       {(timeTestYears === null || valueLimit === null) && (
-        <p className="text-[0.82rem] text-loss">Časový test i limit musí být nezáporné číslo.</p>
+        <p className="text-[0.82rem] text-loss">
+          Časový test musí být 0–{MAX_TIME_TEST_YEARS} let a limit nezáporné číslo.
+        </p>
       )}
       {loading && <p className="text-[0.82rem] text-ink-soft">Počítám…</p>}
       {error && <p className="text-[0.82rem] text-loss">{error}</p>}
@@ -310,7 +316,7 @@ export default function TaxReport({ refreshKey = 0 }: { refreshKey?: number }) {
           )}
 
           <p className="text-[0.74rem] text-ink-soft mt-4 mb-0 max-w-[80ch]">
-            Zjednodušení: časový test = prodej po třetím výročí nákupu (české datum). Nákupy a prodeje se páruje metodou
+            Zjednodušení: časový test = prodej po třetím výročí nákupu (české datum). Nákupy a prodeje se párují metodou
             FIFO napříč brokery podle ISIN; zákon konkrétní metodu nepředepisuje, FIFO je běžná praxe. Limit se počítá za
             celý kalendářní rok, výklad (co se do něj sčítá) je sporný a lze ho přepnout výše. Zdanitelný základ za rok
             nejde pod nulu. Poplatky brokera a konverze se berou jako výdaj, kurz je denní kurz ČNB (ne kurz brokera).

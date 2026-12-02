@@ -108,3 +108,37 @@ def test_xtb_account_is_rejected(client, db):
     acc = make_account(db, BrokerType.XTB)
     r = client.post(f"/portfolio/upload/t212?broker_account_id={acc}", files=[("file", ("a.csv", b"x", "text/csv"))])
     assert r.status_code == 400
+
+
+def make_old_rows(db):
+    """Turn every stored trade into what the previous app version stored."""
+    db.query(TransactionFee).delete()
+    db.query(TradeDetail).delete()
+    db.commit()
+
+
+def test_export_without_id_also_upgrades_old_rows(client, db):
+    from t212_csv import HEADER_NO_ID
+
+    acc = make_account(db)
+    data = csv_bytes(sample_rows(), header=HEADER_NO_ID)
+    upload(client, acc, data)
+    make_old_rows(db)
+    r = upload(client, acc, data)
+    assert r["imported_transactions"] == 0
+    assert counts(db) == (3, 3, 3)  # details and fees are back
+    report = client.get("/portfolio/tax/report?date_from=2026-01-01&date_to=2026-12-31").json()
+    assert not any(w["code"] == "legacy_rows" for w in report["warnings"])
+
+
+def test_old_row_matched_by_id_is_not_added_again_by_an_export_without_id(client, db):
+    from t212_csv import HEADER_NO_ID
+
+    acc = make_account(db)
+    rows = sample_rows()
+    upload(client, acc, csv_bytes(rows))
+    make_old_rows(db)
+    # one request: the export with IDs and the same trades in an export without IDs
+    r = upload(client, acc, csv_bytes(rows), csv_bytes(rows, header=HEADER_NO_ID))
+    assert r["imported_transactions"] == 0
+    assert counts(db) == (3, 3, 3)

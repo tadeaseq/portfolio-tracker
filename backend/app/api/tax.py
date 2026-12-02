@@ -8,6 +8,7 @@ from app.core.database import get_db
 from app.models.models import BrokerAccount, BrokerType, Transaction
 from app.models.tax_models import TradeDetail, TransactionFee
 from app.services.fx import FxService, FxUnavailable, parse_cnb_year_txt, store_year
+from app.services.securities import infer_isins
 from app.services.tax_report import TradeRecord, compute_tax_report
 
 router = APIRouter(prefix="/tax", tags=["tax"])
@@ -29,6 +30,7 @@ def load_trade_records(db: Session) -> tuple[list[TradeRecord], int]:
     for f in db.query(TransactionFee).all():
         fees_by_tx[f.transaction_id].append((f.kind, f.amount, f.currency))
     details = {d.transaction_id: d for d in db.query(TradeDetail).all()}
+    isins = infer_isins(txs, details, t212_accounts)  # also for rows of the old version
 
     records = []
     legacy = 0
@@ -49,7 +51,7 @@ def load_trade_records(db: Session) -> tuple[list[TradeRecord], int]:
                 currency=t.currency,
                 executed_at=t.executed_at,
                 fees=fees_by_tx.get(t.id, []),
-                isin=(d.isin or "") if d else "",
+                isin=isins.get(t.id, ""),
                 account_id=t.broker_account_id,
             )
         )

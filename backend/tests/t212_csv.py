@@ -37,7 +37,7 @@ def row(action, time, ticker, qty, price, ccy="USD", id="", isin=None, conv_fee=
 
 def csv_bytes(rows, header=HEADER) -> bytes:
     buf = io.StringIO()
-    w = csv.DictWriter(buf, fieldnames=header)
+    w = csv.DictWriter(buf, fieldnames=header, extrasaction="ignore")
     w.writeheader()
     for r in rows:
         w.writerow(r)
@@ -49,3 +49,7 @@ NOISE = [
     row("Deposit", "2026-01-02 10:00:00", "", "", ""),
     row("Interest on cash", "2026-01-03 10:00:00", "", "", ""),
 ]
+
+
+# the same export without the ID column (older T212 exports look like this)
+HEADER_NO_ID = [c for c in HEADER if c != "ID"]

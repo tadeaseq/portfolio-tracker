@@ -47,6 +47,8 @@ from datetime import date, datetime, timezone
 from typing import Callable
 from zoneinfo import ZoneInfo
 
+from app.services.securities import pair_splits
+
 PRAGUE = ZoneInfo("Europe/Prague")
 QTY_EPS = 1e-6  # shares; T212 quantities carry ~10 decimals
 
@@ -141,7 +143,7 @@ def match_fifo(trades: list[TradeRecord]) -> tuple[list[_RawSlice], list[dict]]:
     (not enough purchases in the uploaded history).
     """
     lots: dict[str, deque[_Lot]] = defaultdict(deque)
-    pending_split: dict[tuple, float] = {}
+    splits = pair_splits(trades, key=lambda t: t.key, account=lambda t: t.account_id)
     slices: list[_RawSlice] = []
     unmatched: list[dict] = []
 
@@ -154,17 +156,19 @@ def match_fifo(trades: list[TradeRecord]) -> tuple[list[_RawSlice], list[dict]]:
                     t.currency, list(t.fees), t.account_id,
                 )
             )
-        elif t.side == "SPLIT_OUT":
-            pending_split[(key, t.account_id)] = t.quantity
-        elif t.side == "SPLIT_IN":
-            old = pending_split.pop((key, t.account_id), 0.0)
-            if old > QTY_EPS:
-                factor = t.quantity / old
-                for lot in lots[key]:  # every account reports its own split rows
-                    if lot.account_id == t.account_id:
-                        lot.qty *= factor
-                        lot.orig_qty *= factor
-                        lot.unit_price /= factor
+        elif t.side == "SPLIT_IN":  # the matching SPLIT_OUT is found by pair_splits
+            old_key, old_qty = splits.get(id(t), (None, 0.0))
+            if old_qty > QTY_EPS:
+                factor = t.quantity / old_qty
+                # every account reports its own split rows: only its lots change
+                moved = [lot for lot in lots[old_key] if lot.account_id == t.account_id]
+                for lot in moved:
+                    lot.qty *= factor
+                    lot.orig_qty *= factor
+                    lot.unit_price /= factor
+                if old_key != key:  # a reverse split can change the ISIN
+                    lots[old_key] = deque(x for x in lots[old_key] if x.account_id != t.account_id)
+                    lots[key] = deque(sorted([*lots[key], *moved], key=lambda x: x.bought_at))
         elif t.side == "SELL":
             remaining = t.quantity
             queue = lots[key]
