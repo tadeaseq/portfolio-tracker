@@ -293,3 +293,31 @@ def test_lots_and_positions_follow_a_split_that_changes_the_ticker():
     assert [(lot.quantity, lot.price, lot.bought_at) for lot in lots] == [(1, 300, datetime(2025, 1, 1))]
     pos = positions_from_trades(rows)
     assert list(pos) == ["XXXN"] and pos["XXXN"]["quantity"] == 1 and pos["XXXN"]["avg_price"] == 300
+
+
+def test_split_rows_booked_a_moment_apart_are_still_paired():
+    from types import SimpleNamespace as T
+
+    from app.services.lots import LotMethod, compute_open_lots
+    from app.services.t212_trades import positions_from_trades
+
+    # the "close" and "open" rows of one 2:1 split, one second apart
+    kw = dict(isin="I1", account="A")
+    tr = [
+        R("b", "AAA", "BUY", 10, 10, "USD", datetime(2025, 1, 1), **kw),
+        R("o", "AAA", "SPLIT_OUT", 10, 10, "USD", datetime(2025, 6, 1, 10, 0, 0), **kw),
+        R("i", "AAA", "SPLIT_IN", 20, 5, "USD", datetime(2025, 6, 1, 10, 0, 1), **kw),
+        R("s", "AAA", "SELL", 20, 5, "USD", datetime(2025, 9, 1), **kw),
+    ]
+    r = report(tr, year=2025, value_limit=0)
+    assert r["warnings"] == []
+    assert [(s["quantity"], s["bought_on"]) for s in r["slices"]] == [(20, "2025-01-01")]
+    assert abs(r["summary"]["gross_profit_czk"]) < 0.01
+
+    rows = [
+        T(id=t.id, ticker=t.ticker, side=t.side, quantity=t.quantity, price=t.price,
+          currency=t.currency, executed_at=t.executed_at, broker_account_id="A")
+        for t in tr[:3]
+    ]
+    assert [(lot.quantity, lot.price) for lot in compute_open_lots(rows, LotMethod.FIFO)] == [(20, 5)]
+    assert positions_from_trades(rows)["AAA"]["quantity"] == 20

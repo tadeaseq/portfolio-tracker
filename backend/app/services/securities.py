@@ -11,12 +11,18 @@ pair_splits
     A stock split comes as two rows of one account at the same moment:
     "Stock split close" (old shares out) and "Stock split open" (new shares in).
     A reverse split can change the ISIN (and even the ticker), so the two rows
-    are paired by account + time first, then by security.
+    are paired by account + time first, then by security. Rows booked a moment
+    apart are paired by security and the nearest time.
 """
 
 from bisect import bisect_right
 from collections import defaultdict
 from collections.abc import Callable, Iterable
+from datetime import timedelta
+
+# the two rows of one split are booked together, at most a moment apart;
+# a wider gap would mean two different splits
+MAX_SPLIT_GAP = timedelta(days=7)
 
 
 def infer_isins(txs: Iterable, details: dict, t212_accounts: set[str]) -> dict[str, str]:
@@ -70,6 +76,9 @@ def pair_splits(
     Rows are grouped by (account, time); inside a group an "in" row is paired
     with an "out" row of the same security key, else of the same ticker, else -
     when exactly one of each is left - with that one (an ISIN/ticker change).
+    Rows still unpaired after that (the two rows booked a moment apart) are
+    paired with the nearest unpaired row of the same account and the same
+    security key, else ticker, at most MAX_SPLIT_GAP apart.
     Rows that can't be paired are left out (the split is then not applied).
     """
     groups: dict[tuple, tuple[list, list]] = defaultdict(lambda: ([], []))
@@ -79,10 +88,13 @@ def pair_splits(
         elif t.side == "SPLIT_IN":
             groups[(account(t), t.executed_at)][1].append(t)
 
+    same_security = (lambda o, i: key(o) == key(i), lambda o, i: o.ticker == i.ticker)
     pairs: dict[int, tuple[str, float]] = {}
-    for outs, ins in groups.values():
+    spare_outs: dict[str, list] = defaultdict(list)  # account -> unpaired "out" rows
+    spare_ins: list[tuple[str, object]] = []  # (account, unpaired "in" row)
+    for (acc, _), (outs, ins) in groups.items():
         outs = list(outs)
-        for same in (lambda o, i: key(o) == key(i), lambda o, i: o.ticker == i.ticker):
+        for same in same_security:
             for i in ins:
                 if id(i) in pairs:
                     continue
@@ -94,4 +106,21 @@ def pair_splits(
         left = [i for i in ins if id(i) not in pairs]
         if len(left) == 1 and len(outs) == 1:
             pairs[id(left[0])] = (key(outs[0]), outs[0].quantity)
+            continue
+        spare_outs[acc].extend(outs)
+        spare_ins.extend((acc, i) for i in left)
+
+    # the two rows of one split booked a moment apart
+    for acc, i in sorted(spare_ins, key=lambda p: p[1].executed_at):
+        for same in same_security:
+            near = [
+                (abs(o.executed_at - i.executed_at), n, o)
+                for n, o in enumerate(spare_outs[acc])
+                if same(o, i) and abs(o.executed_at - i.executed_at) <= MAX_SPLIT_GAP
+            ]
+            if near:
+                _, n, o = min(near)
+                pairs[id(i)] = (key(o), o.quantity)
+                del spare_outs[acc][n]
+                break
     return pairs
