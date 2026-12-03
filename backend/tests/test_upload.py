@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from conftest import make_account, postgres_only
+from conftest import make_account
 from t212_csv import NOISE, csv_bytes, row
 
 from app.models.models import BrokerType, Transaction
@@ -74,8 +74,7 @@ def test_rows_from_the_old_version_are_upgraded_not_duplicated(client, db):
     assert counts(db) == (3, 3, 3)
 
 
-@postgres_only
-def test_deleting_transactions_cascades(client, db):
+def test_deleting_transactions_cascades(client, db):  # SQLite too: foreign_keys=ON
     acc = make_account(db)
     upload(client, acc, csv_bytes(sample_rows()))
     db.query(Transaction).filter(Transaction.broker_account_id == acc).delete()

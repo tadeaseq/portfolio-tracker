@@ -23,6 +23,9 @@ frontend/npm-debug.log*
 frontend/yarn-debug.log*
 frontend/yarn-error.log*
 
+# --- Local data: the SQLite database (your portfolio!) ---
+backend/data/
+
 # --- Local dev script artifacts (start.sh) ---
 backend.dev.log
 frontend.dev.log
