@@ -6,8 +6,7 @@ Test setup. Tests run against the database in TEST_DATABASE_URL, e.g.
 
 The tables are DROPPED AND RECREATED before every test, so never point it at
 your real database. Without TEST_DATABASE_URL a throw-away SQLite file is used,
-but some checks (empty IN lists, FK cascade, advisory locks) only mean
-something on Postgres and are skipped there.
+and the one Postgres-only check (advisory locks) is skipped. CI runs both.
 """
 
 import os

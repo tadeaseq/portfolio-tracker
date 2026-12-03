@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
 #
 # Spins up the whole Portfolio Tracker stack locally:
-#   1. Postgres in Docker (creates the container on first run, reuses it after)
-#   2. Backend (FastAPI via `uv`)
-#   3. A test user + T212 broker account (seeded once, skipped if already there)
-#   4. Frontend (Next.js via npm)
+#   1. Backend (FastAPI via `uv`) with its database: one SQLite file,
+#      backend/data/portfolio.db - no database server, no Docker
+#   2. A test user + T212 broker account (seeded once, skipped if already there)
+#   3. Frontend (Next.js via npm)
 #
 # Usage:
 #   chmod +x start.sh
 #   ./start.sh
 #
-# Ctrl+C stops backend + frontend. Postgres container keeps running
-# (so your data survives) - stop it yourself with `docker stop pg-portfolio`.
+# Ctrl+C stops backend + frontend. The data stays in backend/data/portfolio.db
+# (back it up by copying it while the app is stopped).
+#
+# Postgres instead (optional): start it yourself and pass its URL, e.g.
+#   DATABASE_URL=postgresql://postgres:password@localhost:5432/portfolio_tracker ./start.sh
 
 set -euo pipefail
 [ "${DEBUG:-0}" = "1" ] && set -x || true   # DEBUG=1 ./start.sh  -> trace every command
@@ -20,14 +23,9 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BACKEND_DIR="$ROOT_DIR/backend"
 FRONTEND_DIR="$ROOT_DIR/frontend"
 
-PG_CONTAINER="pg-portfolio"
-PG_PASSWORD="password"
-PG_DB="portfolio_tracker"
-PG_PORT="5432"
-DATABASE_URL="postgresql://postgres:${PG_PASSWORD}@localhost:${PG_PORT}/${PG_DB}"
-
-TEST_USER_ID="11111111-1111-1111-1111-111111111111"
-TEST_BROKER_ACCOUNT_ID="22222222-2222-2222-2222-222222222222"
+DB_FILE="$BACKEND_DIR/data/portfolio.db"
+# Passed to the backend explicitly, so it wins over an old DATABASE_URL in backend/.env
+export DATABASE_URL="${DATABASE_URL:-sqlite:///${DB_FILE}}"
 
 BACKEND_LOG="$ROOT_DIR/backend.dev.log"
 FRONTEND_LOG="$ROOT_DIR/frontend.dev.log"
@@ -67,8 +65,9 @@ cleanup() {
     for pid in "${PIDS[@]:-}"; do
       [ -n "$pid" ] && kill "$pid" 2>/dev/null || true
     done
-    echo "Postgres container '${PG_CONTAINER}' is still running (so your data survives)."
-    echo "Stop it with: docker stop ${PG_CONTAINER}"
+    case "$DATABASE_URL" in
+      sqlite*) echo "Your data stays in ${DB_FILE}." ;;
+    esac
   fi
   # Run via sudo? Hand everything we created (.env, .venv, node_modules, logs)
   # back to your normal user so it isn't left owned by root.
@@ -95,45 +94,27 @@ check_tool() {
   fi
 }
 
-echo "== 1/4 Checking required tools =="
-check_tool docker --version
+echo "== 1/3 Checking required tools =="
+check_tool "$UV_BIN" --version
 check_tool npm --version
 check_tool curl --version
 
-docker info >/dev/null 2>&1 || fail "Docker is installed but the daemon isn't running. Start Docker Desktop / the docker service and retry."
-
-echo "== 2/4 Postgres =="
-if [ "$(docker ps -aq -f name=^${PG_CONTAINER}$)" ]; then
-  if [ -z "$(docker ps -q -f name=^${PG_CONTAINER}$)" ]; then
-    echo "Starting existing container ${PG_CONTAINER}..."
-    docker start "$PG_CONTAINER" >/dev/null
-  else
-    echo "Container ${PG_CONTAINER} already running."
-  fi
-else
-  echo "Creating container ${PG_CONTAINER}..."
-  docker run --name "$PG_CONTAINER" \
-    -e POSTGRES_PASSWORD="$PG_PASSWORD" \
-    -e POSTGRES_DB="$PG_DB" \
-    -p "${PG_PORT}:5432" \
-    -d postgres:16 >/dev/null
+case "$DATABASE_URL" in
+  sqlite*) echo "Database: SQLite file ${DB_FILE}" ;;
+  *)       echo "Database: ${DATABASE_URL%%://*} from DATABASE_URL (must already be running)" ;;
+esac
+if [ -f "$BACKEND_DIR/.env" ] && grep -q '^DATABASE_URL=postgres' "$BACKEND_DIR/.env"; then
+  echo "NOTE: backend/.env still has a Postgres DATABASE_URL from the old start.sh."
+  echo "      start.sh overrides it, but 'uv run uvicorn ...' started by hand would use it -"
+  echo "      delete that line to use SQLite everywhere. Data from Postgres is not copied:"
+  echo "      upload your CSV exports again (nothing gets duplicated)."
 fi
 
-echo -n "Waiting for Postgres to accept connections"
-for _ in $(seq 1 60); do
-  docker exec "$PG_CONTAINER" pg_isready -U postgres >/dev/null 2>&1 && break
-  echo -n "."
-  sleep 1
-done
-docker exec "$PG_CONTAINER" pg_isready -U postgres >/dev/null 2>&1 || fail "Postgres did not become ready in 60s (check: docker logs ${PG_CONTAINER})"
-echo " ready."
-
-echo "== 3/4 Backend =="
+echo "== 2/3 Backend =="
 # NOTE: no `cd` anywhere in this script. If PATH contains a relative entry,
 # a tool that is found from the repo root would stop being found after cd-ing
 # into backend/ or frontend/ ("uv: command not found" even though it works in
 # your terminal). uv --directory / npm --prefix do the cd for us instead.
-[ -f "$BACKEND_DIR/.env" ] || echo "DATABASE_URL=${DATABASE_URL}" > "$BACKEND_DIR/.env"
 "$UV_BIN" --directory "$BACKEND_DIR" sync
 
 echo "Starting backend (uvicorn)..."
@@ -153,18 +134,9 @@ curl -sf http://localhost:8000/health >/dev/null 2>&1 || { echo ""; tail -n 30 "
 echo " ready."
 
 echo "Seeding test user + T212 broker account (safe to re-run)..."
-docker exec -i "$PG_CONTAINER" psql -U postgres -d "$PG_DB" >/dev/null <<SQL
-INSERT INTO users (id, email)
-VALUES ('${TEST_USER_ID}', 'test@example.com')
-ON CONFLICT (id) DO NOTHING;
+"$UV_BIN" --directory "$BACKEND_DIR" run python -m app.dev_seed
 
-INSERT INTO broker_accounts (id, user_id, broker_type, display_name)
-VALUES ('${TEST_BROKER_ACCOUNT_ID}', '${TEST_USER_ID}', 'T212', 'T212 main')
-ON CONFLICT (id) DO NOTHING;
-SQL
-echo "Test broker_account_id for CSV uploads: ${TEST_BROKER_ACCOUNT_ID}"
-
-echo "== 4/4 Frontend =="
+echo "== 3/3 Frontend =="
 [ -d "$FRONTEND_DIR/node_modules" ] || npm --prefix "$FRONTEND_DIR" install
 
 echo "Starting frontend (npm run dev)..."
@@ -176,7 +148,7 @@ echo "-------------------------------------------------"
 echo " Backend:   http://localhost:8000/docs"
 echo " Frontend:  http://localhost:3000"
 echo " Logs:      ${BACKEND_LOG} / ${FRONTEND_LOG}"
-echo " Broker id: ${TEST_BROKER_ACCOUNT_ID}"
+echo " Database:  ${DATABASE_URL}"
 echo "-------------------------------------------------"
 echo "Press Ctrl+C to stop backend + frontend."
 echo ""

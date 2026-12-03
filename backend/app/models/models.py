@@ -4,10 +4,10 @@ from datetime import datetime
 
 from sqlalchemy import Column, DateTime, Float, ForeignKey, String
 from sqlalchemy import Enum as SqlEnum
-from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 
 from app.core.database import Base
+from app.models.types import GUID
 
 
 def gen_uuid():
@@ -23,7 +23,7 @@ class BrokerType(str, enum.Enum):
 class User(Base):
     __tablename__ = "users"
 
-    id = Column(UUID(as_uuid=False), primary_key=True, default=gen_uuid)
+    id = Column(GUID(), primary_key=True, default=gen_uuid)
     email = Column(String, unique=True, nullable=False, index=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
@@ -35,8 +35,8 @@ class BrokerAccount(Base):
 
     __tablename__ = "broker_accounts"
 
-    id = Column(UUID(as_uuid=False), primary_key=True, default=gen_uuid)
-    user_id = Column(UUID(as_uuid=False), ForeignKey("users.id"), nullable=False)
+    id = Column(GUID(), primary_key=True, default=gen_uuid)
+    user_id = Column(GUID(), ForeignKey("users.id"), nullable=False)
     broker_type = Column(SqlEnum(BrokerType), nullable=False)
     display_name = Column(String, nullable=True)  # e.g. "XTB - main"
     created_at = Column(DateTime, default=datetime.utcnow)
@@ -51,9 +51,9 @@ class Position(Base):
 
     __tablename__ = "positions"
 
-    id = Column(UUID(as_uuid=False), primary_key=True, default=gen_uuid)
+    id = Column(GUID(), primary_key=True, default=gen_uuid)
     broker_account_id = Column(
-        UUID(as_uuid=False), ForeignKey("broker_accounts.id"), nullable=False
+        GUID(), ForeignKey("broker_accounts.id"), nullable=False
     )
     ticker = Column(String, nullable=False, index=True)
     quantity = Column(Float, nullable=False)
@@ -69,9 +69,9 @@ class Transaction(Base):
 
     __tablename__ = "transactions"
 
-    id = Column(UUID(as_uuid=False), primary_key=True, default=gen_uuid)
+    id = Column(GUID(), primary_key=True, default=gen_uuid)
     broker_account_id = Column(
-        UUID(as_uuid=False), ForeignKey("broker_accounts.id"), nullable=False
+        GUID(), ForeignKey("broker_accounts.id"), nullable=False
     )
     ticker = Column(String, nullable=False, index=True)
     side = Column(String, nullable=False)  # "BUY" or "SELL"

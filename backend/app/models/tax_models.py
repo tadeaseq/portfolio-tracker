@@ -17,9 +17,9 @@ import uuid
 from datetime import UTC, datetime
 
 from sqlalchemy import Column, Date, DateTime, Float, ForeignKey, String
-from sqlalchemy.dialects.postgresql import UUID
 
 from app.core.database import Base
+from app.models.types import GUID
 
 
 def _uuid() -> str:
@@ -30,7 +30,7 @@ class TradeDetail(Base):
     __tablename__ = "trade_details"
 
     transaction_id = Column(
-        UUID(as_uuid=False), ForeignKey("transactions.id", ondelete="CASCADE"), primary_key=True
+        GUID(), ForeignKey("transactions.id", ondelete="CASCADE"), primary_key=True
     )
     external_id = Column(String, nullable=True, index=True)  # T212 "ID" column (None if the export has none)
     isin = Column(String, nullable=True)
@@ -39,9 +39,9 @@ class TradeDetail(Base):
 class TransactionFee(Base):
     __tablename__ = "transaction_fees"
 
-    id = Column(UUID(as_uuid=False), primary_key=True, default=_uuid)
+    id = Column(GUID(), primary_key=True, default=_uuid)
     transaction_id = Column(
-        UUID(as_uuid=False),
+        GUID(),
         ForeignKey("transactions.id", ondelete="CASCADE"),
         nullable=False,
         index=True,
@@ -58,7 +58,7 @@ class TradeFx(Base):
     __tablename__ = "trade_fx"
 
     transaction_id = Column(
-        UUID(as_uuid=False), ForeignKey("transactions.id", ondelete="CASCADE"), primary_key=True
+        GUID(), ForeignKey("transactions.id", ondelete="CASCADE"), primary_key=True
     )
     exchange_rate = Column(Float, nullable=False)
     settlement_currency = Column(String, nullable=False)
@@ -77,9 +77,9 @@ class UnsupportedRow(Base):
 
     __tablename__ = "unsupported_rows"
 
-    id = Column(UUID(as_uuid=False), primary_key=True, default=_uuid)
+    id = Column(GUID(), primary_key=True, default=_uuid)
     broker_account_id = Column(
-        UUID(as_uuid=False), ForeignKey("broker_accounts.id", ondelete="CASCADE"), nullable=False, index=True
+        GUID(), ForeignKey("broker_accounts.id", ondelete="CASCADE"), nullable=False, index=True
     )
     external_id = Column(String, nullable=True)
     action = Column(String, nullable=False)

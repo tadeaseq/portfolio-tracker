@@ -3,33 +3,47 @@
 Cross-broker portfolio tracking - aggregates positions from XTB (API) and
 Trading212 (CSV import) into one dashboard.
 
+## Running locally
+
+```bash
+./start.sh            # or: sudo ./start.sh
+```
+
+Starts the backend (http://localhost:8000/docs) and the frontend
+(http://localhost:3000), and seeds a test user + T212 account. Needs `uv` and
+`npm` - **no database server and no Docker**: the data is one SQLite file,
+`backend/data/portfolio.db`. Back it up by copying it while the app is
+stopped (or with `sqlite3 backend/data/portfolio.db ".backup backup.db"`).
+`backend/seed_data.sh` then loads sample data.
+
+Coming from the Postgres version of `start.sh`? Delete the `DATABASE_URL`
+line from `backend/.env` and upload your CSV exports again - nothing gets
+duplicated.
+
 ## Backend (FastAPI)
 
 ```bash
 cd backend
 uv sync
+uv run uvicorn app.main:app --reload
 ```
 
-You'll need a PostgreSQL database running. Either:
-- Spin one up locally, or
-- Use a free hosted one from [Supabase](https://supabase.com) or [Neon](https://neon.tech)
-
-Set the connection string as an environment variable (or in `backend/.env`):
+The database is SQLite by default (`backend/data/portfolio.db`, created on
+first start). Any other database SQLAlchemy supports works through
+`DATABASE_URL` (environment variable or `backend/.env`), e.g. Postgres for
+several users:
 
 ```
 DATABASE_URL=postgresql://user:password@localhost:5432/portfolio_tracker
 ```
 
-Then run the API:
-
-```bash
-cd backend
-uv run uvicorn app.main:app --reload
-```
-
 API will be live at `http://localhost:8000`. Interactive docs at
 `http://localhost:8000/docs` (FastAPI generates these automatically -
 very useful for testing the upload endpoint without a frontend).
+
+Tests (`uv run pytest`) use a throw-away SQLite file; set
+`TEST_DATABASE_URL` to run them against Postgres (see
+`backend/tests/conftest.py`). CI runs both.
 
 ### Testing the T212 CSV upload without a frontend
 
