@@ -20,6 +20,13 @@ Coming from the Postgres version of `start.sh`? Delete the `DATABASE_URL`
 line from `backend/.env` and upload your CSV exports again - nothing gets
 duplicated.
 
+## Running on a server
+
+`deploy/` runs the app on one small server - Oracle Cloud Always Free, an old laptop
+or a Raspberry Pi - with Docker, reachable only through Tailscale, deployed from
+GitHub Actions on every merge to `main`, with nightly backups. Step-by-step guide
+(in Czech): [deploy/README.md](deploy/README.md).
+
 ## Backend (FastAPI)
 
 ```bash
@@ -63,7 +70,9 @@ npm run dev
 
 Runs at `http://localhost:3000`. Expects the backend at
 `http://localhost:8000` by default (override with `NEXT_PUBLIC_API_URL`
-in a `.env.local` file if needed).
+in a `.env.local` file if needed). Pages rendered on the server use
+`API_INTERNAL_URL` first when it is set (in Docker the browser calls `/api`,
+the Next.js server calls `http://backend:8000`).
 
 ## What's here vs. what's still missing
 

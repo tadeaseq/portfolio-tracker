@@ -1,6 +1,10 @@
 import { getPortfolio, type PortfolioSummary } from "@/lib/api";
 import PortfolioDashboard from "@/components/PortfolioDashboard";
 
+// Always render on request: the data lives in the backend. (Without this, `next build`
+// could pre-render the page while no backend is reachable and serve that empty state.)
+export const dynamic = "force-dynamic";
+
 export default async function DashboardPage() {
   let summary: PortfolioSummary = { total_positions: 0, positions: [] };
   let error: string | null = null;
@@ -8,7 +12,7 @@ export default async function DashboardPage() {
   try {
     summary = await getPortfolio();
   } catch (e) {
-    error = "Could not reach the backend. Is it running on localhost:8000?";
+    error = "Could not reach the backend. Is it running?";
   }
 
   return (

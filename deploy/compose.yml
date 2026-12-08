@@ -1,0 +1,44 @@
+# Production stack: backend + frontend behind one reverse proxy on 127.0.0.1:8080.
+# Started by deploy/deploy.sh; settings come from deploy/.env (setup-server.sh creates it).
+#
+#   browser --(Tailscale, HTTPS)--> tailscale serve --> proxy :8080
+#                                                        ├─ /api/* -> backend:8000 (FastAPI, SQLite in DATA_DIR)
+#                                                        └─ /*     -> frontend:3000 (Next.js)
+name: portfolio-tracker
+
+services:
+  backend:
+    build: ../backend
+    restart: unless-stopped
+    # --root-path: the API is served under /api (the proxy strips it), so /api/docs works
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--root-path", "/api"]
+    environment:
+      DATABASE_URL: sqlite:////data/portfolio.db
+    volumes:
+      # one SQLite file (portfolio.db); the directory must be owned by uid 10001
+      - ${DATA_DIR:?set DATA_DIR in deploy/.env}:/data
+
+  frontend:
+    build:
+      context: ../frontend
+      args:
+        NEXT_PUBLIC_API_URL: /api
+    restart: unless-stopped
+    environment:
+      # pages rendered on the server call the backend directly, inside the compose network
+      API_INTERNAL_URL: http://backend:8000
+    depends_on:
+      backend:
+        condition: service_healthy
+
+  proxy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+    ports:
+      # localhost only: reached through `tailscale serve`, never directly from the internet
+      - "127.0.0.1:${HTTP_PORT:-8080}:80"
+    depends_on:
+      frontend:
+        condition: service_healthy

@@ -127,3 +127,27 @@ jobs:
 
       - name: Type check
         run: npx tsc --noEmit
+
+  docker:
+    name: Docker stack (${{ matrix.arch }})
+    # The production setup end to end: images, compose, proxy, deploy.sh with rollback,
+    # backup.sh and restore.sh (deploy/test-stack.sh). ARM too - Oracle's free VM and a
+    # Raspberry Pi are ARM machines.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86
+            runner: ubuntu-latest
+          - arch: ARM
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build, deploy and test the stack
+        run: deploy/test-stack.sh
+
+      # on failure the script prints the containers' logs itself
