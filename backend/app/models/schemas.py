@@ -68,3 +68,12 @@ class BrokerAccountOut(BaseModel):
     id: str
     broker: str  # broker_type as string
     display_name: str | None = None
+    trades: int = 0  # stored buy/sell rows
+    last_trade_at: datetime | None = None
+    last_import_at: datetime | None = None
+
+
+class BrokerAccountUpdate(BaseModel):
+    """PATCH /portfolio/accounts/{id}"""
+
+    display_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]

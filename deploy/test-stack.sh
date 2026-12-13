@@ -17,7 +17,6 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK="$(mktemp -d)"
 PORT="${TEST_HTTP_PORT:-18080}"
 BASE="http://127.0.0.1:$PORT"
-ACCOUNT=22222222-2222-2222-2222-222222222222   # seeded by app.dev_seed
 export COMPOSE_PROJECT_NAME=pt-stack-test
 
 SUDO=""
@@ -77,7 +76,10 @@ tz="$(docker compose -f "$WORK/app/deploy/compose.yml" exec -T frontend \
 [ "$tz" = "Europe/Prague" ] || fail "frontend time zone is '$tz'"
 curl -fsS "$BASE/api/docs" | grep -q "/api/openapi.json" || fail "/api/docs does not point to /api/openapi.json"
 curl -fsS -o /dev/null "$BASE/api/openapi.json" || fail "/api/openapi.json"
-curl -fsS "$BASE/api/portfolio/accounts" | grep -q "$ACCOUNT" || fail "seeded T212 account missing"
+[ "$(curl -fsS "$BASE/api/portfolio/accounts")" = "[]" ] || fail "a new install should have no accounts"
+ACCOUNT="$(curl -fsS -X POST -H 'Content-Type: application/json' -d '{"broker": "T212", "display_name": "T212 test"}' \
+  "$BASE/api/portfolio/accounts" | python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])')"
+[ -n "$ACCOUNT" ] || fail "could not create an account"
 [ "$(positions)" = "0" ] || fail "a new database should have no positions"
 "$WORK/app/deploy/backup.sh" empty
 
@@ -107,6 +109,13 @@ for _ in $(seq 1 30); do curl -fs -o /dev/null "$BASE/healthz" && break; sleep 2
 curl -fsS -o /dev/null "$BASE/healthz" || fail "/healthz after the backend came back"
 
 step "Backup"
+curl -fsS -o "$WORK/download.db" "$BASE/api/portfolio/backup" || fail "backup download through the proxy"
+python3 - "$WORK/download.db" <<'PY' || fail "downloaded backup"
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+assert db.execute("SELECT COUNT(*) FROM transactions").fetchone()[0] == 9
+PY
 "$WORK/app/deploy/backup.sh" full
 full="$(find "$WORK/backups" -name 'portfolio-*-full.db.gz' | head -n1)"
 empty="$(find "$WORK/backups" -name 'portfolio-*-empty.db.gz' | head -n1)"

@@ -2,7 +2,7 @@ import enum
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import Column, DateTime, Float, ForeignKey, String
+from sqlalchemy import Column, DateTime, Float, ForeignKey, Integer, String
 from sqlalchemy import Enum as SqlEnum
 from sqlalchemy.orm import relationship
 
@@ -88,3 +88,19 @@ class Transaction(Base):
     executed_at = Column(DateTime, nullable=False)
 
     broker_account = relationship("BrokerAccount", back_populates="transactions")
+
+
+class ImportRecord(Base):
+    """One upload into an account - "last import" in the UI. (A new table: create_all adds
+    it to an existing database without a migration.)"""
+
+    __tablename__ = "imports"
+
+    id = Column(GUID(), primary_key=True, default=gen_uuid)
+    broker_account_id = Column(
+        GUID(), ForeignKey("broker_accounts.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    imported_at = Column(DateTime, default=utcnow, nullable=False)
+    files = Column(String, nullable=False)  # the uploaded file names
+    added = Column(Integer, nullable=False, default=0)
+    duplicates = Column(Integer, nullable=False, default=0)
