@@ -122,8 +122,8 @@ export default function UploadPanel({ onUploaded }: { onUploaded: () => void }) 
           <p className="text-[0.78rem] m-0">{status.text}</p>
           {status.details && (
             <ul className="text-[0.72rem] text-ink-soft list-none p-0 mt-1.5 mb-0 space-y-0.5">
-              {status.details.map((d) => (
-                <li key={d} className="break-all">
+              {status.details.map((d, i) => (
+                <li key={i} className="break-all">
                   {d}
                 </li>
               ))}

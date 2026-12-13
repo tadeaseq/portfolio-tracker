@@ -142,3 +142,16 @@ def test_old_row_matched_by_id_is_not_added_again_by_an_export_without_id(client
     r = upload(client, acc, csv_bytes(rows), csv_bytes(rows, header=HEADER_NO_ID))
     assert r["imported_transactions"] == 0
     assert counts(db) == (3, 3, 3)
+
+
+def test_concurrent_uploads_of_the_same_file_do_not_duplicate(client, db):
+    # The duplicate check reads what is stored, then writes. Two requests at the same
+    # moment (double click, two tabs) are serialized, so the second sees the first's rows.
+    from concurrent.futures import ThreadPoolExecutor
+
+    acc = make_account(db)
+    content = csv_bytes(sample_rows())
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(lambda _: upload(client, acc, content), range(4)))
+    assert sorted(r["imported_transactions"] for r in results) == [0, 0, 0, 3]
+    assert counts(db) == (3, 3, 3)

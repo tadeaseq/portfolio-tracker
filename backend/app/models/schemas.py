@@ -1,6 +1,6 @@
-from datetime import datetime
+from datetime import date, datetime
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 
 class PositionOut(BaseModel):
@@ -10,8 +10,7 @@ class PositionOut(BaseModel):
     currency: str
     broker: str  # broker_type as string, resolved in the API layer
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class PortfolioSummary(BaseModel):
@@ -32,8 +31,7 @@ class TransactionOut(BaseModel):
     executed_at: datetime
     broker: str
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class LotOut(BaseModel):
@@ -46,6 +44,14 @@ class LotOut(BaseModel):
     buy_price: float
     currency: str
     bought_at: datetime
+
+
+class CzkRatesOut(BaseModel):
+    """CNB rates for converting amounts to CZK (see GET /portfolio/fx/czk)."""
+
+    date: date
+    rates: dict[str, float]  # CZK per 1 unit
+    missing: list[str]  # codes the CNB has no rate for
 
 
 class BrokerAccountOut(BaseModel):

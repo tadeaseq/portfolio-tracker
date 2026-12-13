@@ -247,12 +247,12 @@ def tax_export(
 
 
 @router.post("/fx/upload")
-async def upload_fx_year(
+def upload_fx_year(
     file: Annotated[UploadFile, File(description="CNB yearly rates (year.txt)")],
     db: DbSession,
 ):
     """Manual fallback when the server can't reach cnb.cz: upload the yearly file."""
-    text = (await file.read()).decode("utf-8", errors="replace")
+    text = file.file.read().decode("utf-8", errors="replace")
     rows = parse_cnb_year_txt(text)
     if not rows:
         raise HTTPException(status_code=422, detail="Soubor není ve formátu kurzů ČNB.")

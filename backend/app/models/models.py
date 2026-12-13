@@ -1,6 +1,6 @@
 import enum
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 
 from sqlalchemy import Column, DateTime, Float, ForeignKey, String
 from sqlalchemy import Enum as SqlEnum
@@ -8,6 +8,12 @@ from sqlalchemy.orm import relationship
 
 from app.core.database import Base
 from app.models.types import GUID
+
+
+def utcnow() -> datetime:
+    """Now in UTC as a naive datetime - what the DateTime columns store.
+    (datetime.utcnow() does the same but is deprecated.)"""
+    return datetime.now(UTC).replace(tzinfo=None)
 
 
 def gen_uuid():
@@ -25,7 +31,7 @@ class User(Base):
 
     id = Column(GUID(), primary_key=True, default=gen_uuid)
     email = Column(String, unique=True, nullable=False, index=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
 
     broker_accounts = relationship("BrokerAccount", back_populates="user")
 
@@ -39,7 +45,7 @@ class BrokerAccount(Base):
     user_id = Column(GUID(), ForeignKey("users.id"), nullable=False)
     broker_type = Column(SqlEnum(BrokerType), nullable=False)
     display_name = Column(String, nullable=True)  # e.g. "XTB - main"
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
 
     user = relationship("User", back_populates="broker_accounts")
     positions = relationship("Position", back_populates="broker_account")
@@ -59,7 +65,7 @@ class Position(Base):
     quantity = Column(Float, nullable=False)
     avg_buy_price = Column(Float, nullable=False)
     currency = Column(String, nullable=False, default="USD")
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
     broker_account = relationship("BrokerAccount", back_populates="positions")
 
