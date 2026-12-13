@@ -130,6 +130,18 @@ def test_a_fee_booked_with_a_trade_is_attached_to_it():
     assert x.unsupported == [] and x.skipped == 1
 
 
+def test_comment_variants():
+    content = csv_export(
+        "6101;Stocks/ETF purchase;15.01.2024 15:30:00;AAPL.US;OPEN BUY 2 @ 185.00 (fractional);-8214.00",
+        "6102;Stocks/ETF purchase;15.01.2024 15:31:00;AAPL.US;open buy 0.5/1 @ 185;-2053.50",
+        "6103;Dividend tax;20.03.2024 11:00:00;AAPL.US;Podatek od dywidendy;-1.10",  # not a trade fee
+        "6104;Stocks/ETF sale;2024-06-10 16:00:00.250;AAPL.US;CLOSE BUY 1 @ 200;4400",
+    )
+    x = parse_xtb(content)
+    assert [(t.side, t.quantity, t.price) for t in x.trades] == [("BUY", 2, 185.0), ("BUY", 0.5, 185.0), ("SELL", 1, 200.0)]
+    assert all(t.fees == [] for t in x.trades) and x.skipped == 1
+
+
 def test_bad_rows_and_files_are_errors():
     with pytest.raises(ValueError, match="row 2"):
         parse_xtb(csv_export("6001;Stocks/ETF purchase;yesterday;AAPL.US;OPEN BUY 2 @ 185.00;-8214.00"))
@@ -280,12 +292,11 @@ def test_overlapping_exports_add_nothing_twice(client, db):
 def test_the_account_currency_must_be_known_and_consistent(client, db):
     acc = xtb_account(client)
     assert "Which currency" in upload(client, acc, ("a.csv", SAMPLE), currency=None, status=422)["detail"]
-    detail = upload(client, acc, ("r.xlsx", xlsx_export("EUR")), currency="CZK", status=422)["detail"]
-    assert "EUR" in detail and "CZK" in detail
-    # the XLSX says it: no need to choose
-    assert upload(client, acc, ("r.xlsx", xlsx_export("CZK")), currency=None)["currency"] == "CZK"
+    # the XLSX says it: that wins over the (remembered, maybe stale) choice in the form
+    assert upload(client, acc, ("r.xlsx", xlsx_export("CZK")), currency="EUR")["currency"] == "CZK"
     # a later file of another currency account is refused
     assert "already has trades" in upload(client, acc, ("u.csv", SAMPLE), currency="USD", status=422)["detail"]
+    assert "already has trades" in upload(client, acc, ("e.xlsx", xlsx_export("EUR")), status=422)["detail"]
     mixed = upload(client, acc, ("1.xlsx", xlsx_export("CZK")), ("2.xlsx", xlsx_export("EUR")), currency=None, status=422)
     assert "different currencies" in mixed["detail"]
 
@@ -305,6 +316,19 @@ def test_a_symbol_of_unknown_currency_is_not_imported_but_reported(client, db):
     assert r["files"][0]["unsupported"][0]["ticker"] == "VOD.UK"
     db.expire_all()
     assert [u.ticker for u in db.query(UnsupportedRow)] == ["VOD.UK"]  # the tax report warns about it
+    upload(client, acc, ("x.csv", content))
+    db.expire_all()
+    assert db.query(UnsupportedRow).count() == 1  # reported once, not once per upload
+
+    # later, with CNB rates: the trade gets in and the warning goes away
+    app.dependency_overrides[get_fx_service] = fx_override(fake_cnb_year)
+    gbx_rate = 29.0 / 100  # fake CNB: GBP 29 CZK
+    priced = content.replace(b"-2030.00", f"-{100 * 70 * gbx_rate:.2f}".encode())
+    r = upload(client, acc, ("x.csv", priced))
+    assert r["imported_transactions"] == 1 and r["unresolved_symbols"] == []
+    db.expire_all()
+    assert db.query(UnsupportedRow).count() == 0
+    assert db.query(Transaction).filter(Transaction.ticker == "VOD.UK").one().currency == "GBX"
 
 
 def test_fees_are_kept_per_trade(client, db):
@@ -329,6 +353,7 @@ def test_t212_account_is_refused_and_bad_files_import_nothing(client, db):
 def test_new_account_needs_a_known_broker_and_a_name(client):
     assert client.post("/portfolio/accounts", json={"broker": "IBKR", "display_name": "x"}).status_code == 422
     assert client.post("/portfolio/accounts", json={"broker": "XTB", "display_name": ""}).status_code == 422
+    assert client.post("/portfolio/accounts", json={"broker": "XTB", "display_name": "   "}).status_code == 422
     assert client.post("/portfolio/accounts", json={"broker": "T212", "display_name": "T212 – syn"}).status_code == 201
     names = [a["display_name"] for a in client.get("/portfolio/accounts").json()]
     assert "T212 – syn" in names

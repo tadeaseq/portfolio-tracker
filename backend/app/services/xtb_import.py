@@ -56,21 +56,21 @@ DEFAULT_ORDER = ["id", "type", "time", "symbol", "comment", "amount"]
 CURRENCY_LABELS = {"currency", "měna", "mena", "waluta", "moeda", "moneda", "währung", "account currency"}
 
 _TRADE = re.compile(
-    r"^\s*(OPEN|CLOSE)\s+(BUY|SELL)\s+([0-9][0-9 .,]*?)(?:\s*/\s*[0-9][0-9 .,]*)?\s*@\s*([0-9][0-9 .,]*)\s*$",
+    r"^\s*(OPEN|CLOSE)\s+(BUY|SELL)\s+([0-9][0-9 .,]*?)(?:\s*/\s*[0-9][0-9 .,]*)?\s*@\s*([0-9]+(?:[.,][0-9]+)*)(?![0-9])",
     re.IGNORECASE,
 )
-# rows with a symbol that are cash, not a change of the holding (compared in lower case)
-_CASH_HINTS = (
-    "dividend", "dywidend", "dividenda", "dividende", "withholding", "wht", "/ shr", "/shr",
-    "swap", "rollover", "profit", "loss", "interest", "úrok", "odsetki",
-)
+# rows with a symbol that are cash, not a change of the holding (compared in lower case);
+# dividends and the tax withheld from them first - "tax" alone would look like a trade fee
+_DIVIDEND_HINTS = ("dividend", "dywidend", "dividenda", "dividende", "withholding", "wht", "/ shr", "/shr")
+_CASH_HINTS = ("swap", "rollover", "profit", "loss", "interest", "úrok", "odsetki")
 # fees charged on a trade: attached to it when one of the same symbol is booked at the same time
 _FEE_HINTS = ("fee", "commission", "poplatek", "provize", "prowizja", "tax", "daň", "podatek")
 FEE_MATCH_SECONDS = 120
 
 _TIME_FORMATS = (
     "%d.%m.%Y %H:%M:%S", "%d.%m.%Y %H:%M", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S",
-    "%d/%m/%Y %H:%M:%S", "%d-%m-%Y %H:%M:%S", "%d.%m.%Y",
+    "%Y-%m-%d %H:%M:%S.%f", "%d.%m.%Y %H:%M:%S.%f", "%d/%m/%Y %H:%M:%S", "%d-%m-%Y %H:%M:%S",
+    "%d.%m.%Y",
 )
 
 
@@ -277,10 +277,12 @@ def parse_xtb(content: bytes, filename: str = "") -> XtbExport:
         text = f"{kind} {comment}".lower()
         if not symbol:
             skipped += 1  # deposit, withdrawal, interest, transfer between accounts
-        elif any(hint in text for hint in _FEE_HINTS) and amount < 0 and "withholding" not in text and "wht" not in text:
+        elif any(hint in text for hint in _DIVIDEND_HINTS):
+            skipped += 1  # dividend and the tax withheld from it
+        elif any(hint in text for hint in _FEE_HINTS) and amount < 0:
             fee_rows.append((symbol, kind or "Fee", executed_at, abs(amount)))
         elif any(hint in text for hint in _CASH_HINTS):
-            skipped += 1  # dividend, withholding tax, CFD result, swap
+            skipped += 1  # CFD result, swap, interest
         else:
             unsupported.append(UnsupportedRow(action=kind or comment or "?", ticker=symbol, isin="",
                                               executed_at=executed_at, quantity=None, external_id=ext_id))

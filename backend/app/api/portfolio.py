@@ -448,7 +448,7 @@ def upload_xtb(
     fx: Annotated[FxService, Depends(get_fx_service)],
     currency: Annotated[
         str | None,
-        Query(description="Currency of the XTB account (CZK, EUR, USD...); needed when the file does not say it"),
+        Query(description="Currency of the XTB account (CZK, EUR, USD...), used when the file does not say it"),
     ] = None,
 ):
     """
@@ -468,6 +468,9 @@ def upload_xtb(
     """
     with _import_lock:
         return _import_xtb(broker_account_id, file, db, fx, currency)
+
+
+UNKNOWN_CURRENCY = "Unknown price currency - trades not imported"
 
 
 def _import_xtb(broker_account_id: str, file: list[UploadFile], db, fx: FxService, currency: str | None) -> dict:
@@ -491,11 +494,8 @@ def _import_xtb(broker_account_id: str, file: list[UploadFile], db, fx: FxServic
         raise HTTPException(status_code=422, detail=(
             f"These files come from XTB accounts in different currencies ({', '.join(sorted(stated))}). "
             "Each currency is its own XTB account - upload them to separate accounts."))
-    file_ccy = next(iter(stated), None)
-    if file_ccy and chosen and file_ccy != chosen:
-        raise HTTPException(status_code=422, detail=(
-            f"The export says the account is in {file_ccy}, but {chosen} was chosen."))
-    account_ccy = file_ccy or chosen
+    # an XLSX report states its account currency - that wins over the choice in the form
+    account_ccy = next(iter(stated), None) or chosen
     if account_ccy is None:
         raise HTTPException(status_code=422, detail=(
             "Which currency is this XTB account in (CZK, EUR, USD)? The export does not say - "
@@ -554,10 +554,9 @@ def _import_xtb(broker_account_id: str, file: list[UploadFile], db, fx: FxServic
                 db.add(TransactionFee(transaction_id=row.id, kind=kind, amount=amount, currency=account_ccy))
             added += 1
         for symbol, n in sorted(missing_ccy.items()):
-            first = next(t for t in x.trades if t.symbol == symbol)
+            first = min(t.executed_at for t in x.trades if t.symbol == symbol)
             unsupported.append(UnsupportedRow(
-                action=f"Unknown price currency ({n} trade{'s' if n > 1 else ''} not imported)",
-                ticker=symbol, isin="", executed_at=first.executed_at, quantity=None, external_id="",
+                action=UNKNOWN_CURRENCY, ticker=symbol, isin="", executed_at=first, quantity=float(n), external_id="",
             ))
         _store_unsupported(db, broker_account_id, unsupported)
         total_added += added
@@ -569,6 +568,13 @@ def _import_xtb(broker_account_id: str, file: list[UploadFile], db, fx: FxServic
             "duplicates": dupes,
             "unsupported": _unsupported_report(unsupported),
         })
+
+    # symbols reported earlier as "unknown currency" whose trades are in now: no more warning
+    db.query(UnsupportedRowModel).filter(
+        UnsupportedRowModel.broker_account_id == broker_account_id,
+        UnsupportedRowModel.action == UNKNOWN_CURRENCY,
+        UnsupportedRowModel.ticker.in_(list(price_ccy)),
+    ).delete(synchronize_session=False)
 
     open_positions = _recompute_positions(db, broker_account_id)
     db.commit()

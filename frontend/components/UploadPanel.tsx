@@ -29,7 +29,7 @@ const IMPORTERS: Record<ImportBroker, { button: string; accept: string; hint: st
     hint: "xStation → Account history → Cash operations → Export. Overlapping exports are safe.",
   },
 };
-const XTB_CURRENCIES = ["CZK", "EUR", "USD", "GBP", "PLN"];
+const XTB_CURRENCIES = ["CZK", "EUR", "USD", "GBP", "PLN"]; // used when a CSV export does not say it
 
 const isImportBroker = (b: string): b is ImportBroker => b === "T212" || b === "XTB";
 const label = (a: BrokerAccount) => (a.display_name ? `${a.display_name} (${a.broker})` : a.broker);
@@ -95,6 +95,8 @@ export default function UploadPanel({ onUploaded }: { onUploaded: () => void }) 
       const res =
         broker === "XTB" ? await uploadXtbExport(accountId, files, currency) : await uploadT212Csv(accountId, files);
       setStatus(describe(res));
+      // an XLSX report states its currency, which wins: remember it for this account
+      if (broker === "XTB" && res.currency && res.currency !== currency) chooseCurrency(res.currency);
       onUploaded();
     } catch (err) {
       setStatus({ kind: "err", text: err instanceof Error ? err.message : "Upload failed." });

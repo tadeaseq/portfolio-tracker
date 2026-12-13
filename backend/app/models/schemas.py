@@ -1,7 +1,7 @@
 from datetime import date, datetime
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, StringConstraints
 
 
 class PositionOut(BaseModel):
@@ -59,7 +59,7 @@ class BrokerAccountIn(BaseModel):
     """A new broker account (POST /portfolio/accounts)."""
 
     broker: Literal["T212", "XTB"]  # brokers with an importer
-    display_name: str = Field(min_length=1, max_length=80)
+    display_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 
 
 class BrokerAccountOut(BaseModel):
