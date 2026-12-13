@@ -1,7 +1,8 @@
 "use client";
 
 import { useMemo, useRef, useState } from "react";
-import type { Position, Transaction } from "@/lib/api";
+import type { CzkRates, Position, Transaction } from "@/lib/api";
+import { toCzk } from "@/lib/api";
 import { relHistory, currentPriceOf, dateLabelAt, dayIndexOf } from "@/lib/mockHistory";
 
 const MIN_WINDOW_DAYS = 90;
@@ -10,6 +11,7 @@ const MAX_WINDOW_DAYS = 1825; // 5y cap, just to keep the mock walk sane
 interface ChartPanelProps {
   positions: Position[];
   transactions: Transaction[];
+  fx: CzkRates | null;
 }
 
 interface MarkerInfo {
@@ -22,7 +24,7 @@ interface MarkerInfo {
   currency: string;
 }
 
-export default function ChartPanel({ positions, transactions }: ChartPanelProps) {
+export default function ChartPanel({ positions, transactions, fx }: ChartPanelProps) {
   const tickers = useMemo(() => [...new Set(positions.map((p) => p.ticker))], [positions]);
   const [selected, setSelected] = useState<Set<string> | null>(null); // null = all
   const [showEvents, setShowEvents] = useState(false);
@@ -50,19 +52,26 @@ export default function ChartPanel({ positions, transactions }: ChartPanelProps)
     return Math.min(MAX_WINDOW_DAYS, Math.max(MIN_WINDOW_DAYS, maxAge + 5));
   }, [showEvents, buyEvents]);
 
+  // One line needs one currency: CZK when the CNB rates are known, otherwise only when
+  // every holding is in the same currency (summing USD and EUR as-is would mean nothing).
+  const inCzk = chartPositions.length > 0 && chartPositions.every((p) => toCzk(1, p.currency, fx) !== null);
+  const chartCurrencies = [...new Set(chartPositions.map((p) => p.currency))];
+  const unit = inCzk ? "CZK" : chartCurrencies.length === 1 ? chartCurrencies[0] : null;
+
   const series = useMemo(() => {
     const out: number[] = [];
     for (let d = 0; d < days; d++) {
       let v = 0;
       for (const p of chartPositions) {
         const price = currentPriceOf(p.ticker, p.avg_buy_price);
-        v += p.quantity * price * relHistory(p.ticker, days)[d];
+        const rate = inCzk ? toCzk(1, p.currency, fx)! : 1;
+        v += p.quantity * price * relHistory(p.ticker, days)[d] * rate;
       }
       out.push(v);
     }
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chartPositions.map((p) => `${p.ticker}:${p.quantity}`).join(","), days]);
+  }, [chartPositions.map((p) => `${p.ticker}:${p.quantity}`).join(","), days, inCzk, fx]);
 
   function toggleTicker(ticker: string | null) {
     if (ticker === null) {
@@ -130,14 +139,22 @@ export default function ChartPanel({ positions, transactions }: ChartPanelProps)
       <div className="flex justify-between items-start gap-4 flex-wrap mb-3">
         <div>
           <h2 className="font-serif font-semibold text-[1.05rem] mb-0.5">
-            Portfolio value — last {days} days
+            Portfolio value — last {days} days{" "}
+            <span
+              className="align-middle ml-1 px-1.5 py-0.5 border border-gold text-gold font-mono text-[0.62rem] font-normal uppercase tracking-wide"
+              title="The app does not load market prices yet: the line is a made-up price path around your average buy price. Buy markers, quantities and prices of your trades are real."
+            >
+              Simulated prices
+            </span>
           </h2>
           <p className="text-[0.78rem] text-ink-soft m-0">
-            Filter which holdings count toward the line below.
+            Illustration only, not your real performance. Filter which holdings count toward the line below.
           </p>
         </div>
         <div className="text-right font-mono">
-          <div className="text-[1.3rem]">{latest.toLocaleString("en-US", { maximumFractionDigits: 0 })}</div>
+          <div className="text-[1.3rem]">
+            {unit === null ? "—" : `${latest.toLocaleString("en-US", { maximumFractionDigits: 0 })} ${unit}`}
+          </div>
           <div className={`text-[0.8rem] mt-0.5 ${deltaPct >= 0 ? "text-gain" : "text-loss"}`}>
             {deltaPct >= 0 ? "+" : ""}
             {deltaPct.toFixed(1)}% over {days}d
@@ -250,6 +267,7 @@ export default function ChartPanel({ positions, transactions }: ChartPanelProps)
             style={{ left: `${(x(hoverIdx) / w) * 100}%`, top: `${(y(series[hoverIdx]) / h) * 100}%` }}
           >
             {dateLabelAt(hoverIdx, days)} · {series[hoverIdx].toLocaleString("en-US", { maximumFractionDigits: 0 })}
+            {unit ? ` ${unit}` : ""}
           </div>
         )}
 

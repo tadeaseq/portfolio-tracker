@@ -68,6 +68,28 @@ export interface UploadResult {
 
 export type LotMethod = "fifo" | "lifo";
 
+export interface CzkRates {
+  date: string; // ISO date the rates are for (the CNB's rate of that day or the last one before)
+  rates: Record<string, number>; // CZK per 1 unit
+  missing: string[]; // currencies the CNB has no rate for
+}
+
+/** Today's CNB rates for the given currencies (CZK -> 1). */
+export async function getCzkRates(currencies: string[]): Promise<CzkRates> {
+  const query = encodeURIComponent(currencies.join(","));
+  const res = await fetch(`${API_BASE_URL}/portfolio/fx/czk?currencies=${query}`, { cache: "no-store" });
+  if (!res.ok) {
+    throw new Error(`Failed to fetch CNB rates: ${res.status}`);
+  }
+  return res.json();
+}
+
+/** Amount in CZK, or null when the rate of its currency is unknown. */
+export function toCzk(amount: number, currency: string, fx: CzkRates | null): number | null {
+  const rate = fx?.rates[currency.toUpperCase()];
+  return rate === undefined ? null : amount * rate;
+}
+
 export async function getPortfolio(): Promise<PortfolioSummary> {
   const res = await fetch(`${API_BASE_URL}/portfolio`, { cache: "no-store" });
   if (!res.ok) {

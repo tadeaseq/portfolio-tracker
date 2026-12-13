@@ -258,6 +258,24 @@ class FxService:
         return rates[i]
 
     # -- public
+    def rates_on(self, codes, d: date) -> tuple[dict[str, float], list[str]]:
+        """
+        Rates of several currencies on one day (CZK per 1 unit), plus the codes the CNB
+        has no rate for. A failed download raises FxUnavailable once, instead of being
+        retried for every currency.
+        """
+        self._ensure_year(d.year, d)
+        if d <= date(d.year, 1, 10):  # before the first rate of the year: last year's
+            self._ensure_year(d.year - 1, d)
+        rates: dict[str, float] = {}
+        missing: list[str] = []
+        for code in codes:
+            try:
+                rates[code] = self.rate(code, d)
+            except FxUnavailable:
+                missing.append(code)
+        return rates, missing
+
     def rate(self, currency: str, d: date) -> float:
         code = currency.strip().upper()
         if code == "CZK":

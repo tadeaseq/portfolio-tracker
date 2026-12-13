@@ -1,16 +1,20 @@
 import os
+import re
 import shutil
 import tempfile
+import threading
 from collections import Counter
 from typing import Annotated
 
-from fastapi import APIRouter, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 
 from app.api.deps import DbSession
+from app.api.tax import get_fx_service
 from app.api.tax import router as tax_router
 from app.models.models import BrokerAccount, BrokerType, Position, Transaction, gen_uuid
 from app.models.schemas import (
     BrokerAccountOut,
+    CzkRatesOut,
     LotOut,
     PortfolioSummary,
     PositionOut,
@@ -18,6 +22,7 @@ from app.models.schemas import (
 )
 from app.models.tax_models import TradeDetail, TradeFx, TransactionFee
 from app.models.tax_models import UnsupportedRow as UnsupportedRowModel
+from app.services.fx import FxService, FxUnavailable
 from app.services.lots import LotMethod, compute_open_lots
 from app.services.securities import infer_isins
 from app.services.t212_trades import (
@@ -29,6 +34,10 @@ from app.services.t212_trades import (
 
 router = APIRouter(prefix="/portfolio", tags=["portfolio"])
 router.include_router(tax_router)
+
+# One import at a time: the duplicate detection reads what is stored and then writes,
+# so two uploads of overlapping files at the same moment could both add the same trade.
+_import_lock = threading.Lock()
 
 
 @router.get("", response_model=PortfolioSummary)
@@ -123,6 +132,27 @@ def get_lots(
     return out
 
 
+@router.get("/fx/czk", response_model=CzkRatesOut)
+def czk_rates(
+    fx: Annotated[FxService, Depends(get_fx_service)],
+    currencies: Annotated[str, Query(description="Comma-separated currency codes, e.g. USD,EUR")] = "",
+):
+    """
+    CZK per 1 unit of each currency: the CNB rate of today, or of the last business day
+    before it (the CNB publishes around 14:30). The overview uses it to show the cost
+    basis of positions in different currencies as one CZK total. Codes the CNB does not
+    publish are listed under `missing`; 503 when the rates cannot be downloaded at all.
+    """
+    codes = sorted({c.strip().upper() for c in currencies.split(",") if c.strip()})
+    if len(codes) > 50 or any(not re.fullmatch(r"[A-Z]{3}", c) for c in codes):
+        raise HTTPException(status_code=422, detail="currencies: up to 50 three-letter codes, e.g. USD,EUR")
+    try:
+        rates, missing = fx.rates_on(codes, fx.today)
+    except FxUnavailable as e:
+        raise HTTPException(status_code=503, detail=str(e))
+    return CzkRatesOut(date=fx.today, rates=rates, missing=missing)
+
+
 @router.get("/accounts", response_model=list[BrokerAccountOut])
 def get_accounts(db: DbSession):
     """Connected broker accounts (the UI needs an id to upload a CSV to)."""
@@ -162,7 +192,7 @@ def _dedupe_key(tx, external_id: str) -> tuple:
 
 
 @router.post("/upload/t212")
-async def upload_t212_csv(
+def upload_t212_csv(
     broker_account_id: str,
     file: Annotated[list[UploadFile], File(description="One or more Trading212 CSV exports")],
     db: DbSession,
@@ -183,7 +213,15 @@ async def upload_t212_csv(
     - Rows that affect a security but can't be accounted for (merger, spin-off,
       transfer, unknown actions) are stored and listed per file under
       "unsupported", so the user and the tax report can warn about them.
+
+    A plain `def`: parsing and the database work block, so FastAPI runs it in a worker
+    thread instead of stalling every other request.
     """
+    with _import_lock:
+        return _import_t212(broker_account_id, file, db)
+
+
+def _import_t212(broker_account_id: str, file: list[UploadFile], db) -> dict:
     account = (
         db.query(BrokerAccount).filter(BrokerAccount.id == broker_account_id).first()
     )

@@ -2,8 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import type { Position, Transaction } from "@/lib/api";
-import { getTransactions } from "@/lib/api";
+import type { CzkRates, Position, Transaction } from "@/lib/api";
+import { getCzkRates, getTransactions, toCzk } from "@/lib/api";
 import BrokerNav from "./BrokerNav";
 import ChartPanel from "./ChartPanel";
 import PortfolioTable from "./PortfolioTable";
@@ -16,6 +16,21 @@ export default function PortfolioDashboard({ positions }: { positions: Position[
   const [activeBroker, setActiveBroker] = useState("ALL");
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [refreshKey, setRefreshKey] = useState(0);
+  const [fx, setFx] = useState<CzkRates | null>(null);
+
+  // CNB rates for every currency held, so amounts in USD, EUR... add up to one CZK total.
+  // Optional: without them (CNB unreachable) everything is shown per currency.
+  const allCurrencies = useMemo(() => [...new Set(positions.map((p) => p.currency))].sort().join(","), [positions]);
+  useEffect(() => {
+    if (!allCurrencies) return;
+    let cancelled = false;
+    getCzkRates(allCurrencies.split(","))
+      .then((r) => !cancelled && setFx(r))
+      .catch(() => !cancelled && setFx(null));
+    return () => {
+      cancelled = true;
+    };
+  }, [allCurrencies]);
 
   const loadTransactions = useCallback(() => {
     getTransactions()
@@ -44,26 +59,43 @@ export default function PortfolioDashboard({ positions }: { positions: Position[
   const filteredTxs =
     activeBroker === "ALL" ? transactions : transactions.filter((t) => t.broker === activeBroker);
 
-  const totalCost = filtered.reduce((s, p) => s + p.quantity * p.avg_buy_price, 0);
-  const currencies = [...new Set(filtered.map((p) => p.currency))];
+  // cost basis per currency - adding USD to EUR directly would mean nothing
+  const costByCurrency = new Map<string, number>();
+  for (const p of filtered) {
+    costByCurrency.set(p.currency, (costByCurrency.get(p.currency) ?? 0) + p.quantity * p.avg_buy_price);
+  }
+  const currencies = [...costByCurrency.keys()].sort();
+  const czkParts = currencies.map((c) => toCzk(costByCurrency.get(c)!, c, fx));
+  const totalCzk = czkParts.every((v) => v !== null) ? czkParts.reduce((s, v) => s! + v!, 0)! : null;
+  const fmt = (v: number) => v.toLocaleString("en-US", { maximumFractionDigits: 0 });
+  const perCurrency = currencies.map((c) => `${fmt(costByCurrency.get(c)!)} ${c}`).join(" · ");
 
   return (
     <div>
       <div className="grid grid-cols-2 md:grid-cols-4 gap-px bg-line border border-line mb-7">
         <SummaryCell label="Positions" value={filtered.length} />
-        <SummaryCell label="Total cost basis" value={totalCost.toLocaleString("en-US", { maximumFractionDigits: 0 })} />
+        {totalCzk !== null && currencies.length > 0 ? (
+          <SummaryCell
+            label="Total cost basis"
+            value={`≈ ${fmt(totalCzk)} CZK`}
+            sub={currencies.length > 1 || currencies[0] !== "CZK" ? perCurrency : undefined}
+            title={`Converted with the CNB rates of ${fx?.date}`}
+          />
+        ) : (
+          <SummaryCell label="Total cost basis" value={perCurrency || "—"} />
+        )}
         <SummaryCell label="Currencies" value={currencies.join(" / ") || "—"} />
         <SummaryCell label="Brokers connected" value={brokers.length} />
       </div>
 
-      <ChartPanel positions={filtered} transactions={filteredTxs} />
+      <ChartPanel positions={filtered} transactions={filteredTxs} fx={fx} />
 
       <div className="grid grid-cols-1 md:grid-cols-[200px_1fr] gap-8 items-start">
         <div>
           <BrokerNav brokers={brokers} counts={counts} active={activeBroker} onSelect={setActiveBroker} />
           <UploadPanel onUploaded={handleUploaded} />
         </div>
-        <PortfolioTable positions={filtered} />
+        <PortfolioTable positions={filtered} fx={fx} />
       </div>
 
       <TaxLotsTable brokerFilter={activeBroker} refreshKey={refreshKey} />
@@ -73,11 +105,22 @@ export default function PortfolioDashboard({ positions }: { positions: Position[
   );
 }
 
-function SummaryCell({ label, value }: { label: string; value: string | number }) {
+function SummaryCell({
+  label,
+  value,
+  sub,
+  title,
+}: {
+  label: string;
+  value: string | number;
+  sub?: string;
+  title?: string;
+}) {
   return (
-    <div className="bg-paper-raised px-[18px] py-4">
+    <div className="bg-paper-raised px-[18px] py-4" title={title}>
       <div className="text-[0.72rem] text-ink-soft mb-1.5">{label}</div>
       <div className="font-mono text-[1.25rem] font-medium">{value}</div>
+      {sub && <div className="font-mono text-[0.72rem] text-ink-soft mt-1">{sub}</div>}
     </div>
   );
 }

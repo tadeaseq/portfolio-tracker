@@ -2,7 +2,7 @@
 name = "portfolio-tracker-backend"
 version = "0.1.0"
 description = "Cross-broker portfolio tracking API"
-requires-python = "~=3.12"
+requires-python = ">=3.12"
 dependencies = [
     "fastapi",
     "uvicorn[standard]",
@@ -11,11 +11,9 @@ dependencies = [
     "pydantic",
     "pydantic-settings",
     "python-multipart",
-    "websockets",
     "python-dotenv",
     "alembic",
     "tzdata",  # zoneinfo data for Europe/Prague on systems without a tz database
-    "ruff"
 ]
 
 [build-system]
@@ -30,4 +28,6 @@ dev = [
     "pytest",
     "httpx",
     "hypothesis",
+    # lint only (CI and locally) - not needed to run the app, so not in the Docker image
+    "ruff",
 ]

@@ -1,14 +1,6 @@
 version = 1
 revision = 3
-requires-python = ">=3.12, <4"
-resolution-markers = [
-    "python_full_version >= '3.14' and sys_platform == 'win32'",
-    "python_full_version >= '3.14' and sys_platform == 'emscripten'",
-    "python_full_version >= '3.14' and sys_platform != 'emscripten' and sys_platform != 'win32'",
-    "python_full_version < '3.14' and sys_platform == 'win32'",
-    "python_full_version < '3.14' and sys_platform == 'emscripten'",
-    "python_full_version < '3.14' and sys_platform != 'emscripten' and sys_platform != 'win32'",
-]
+requires-python = ">=3.12"
 
 [[package]]
 name = "alembic"
@@ -430,11 +422,9 @@ dependencies = [
     { name = "pydantic-settings" },
     { name = "python-dotenv" },
     { name = "python-multipart" },
-    { name = "ruff" },
     { name = "sqlalchemy" },
     { name = "tzdata" },
     { name = "uvicorn", extra = ["standard"] },
-    { name = "websockets" },
 ]
 
 [package.dev-dependencies]
@@ -442,6 +432,7 @@ dev = [
     { name = "httpx" },
     { name = "hypothesis" },
     { name = "pytest" },
+    { name = "ruff" },
 ]
 
 [package.metadata]
@@ -453,11 +444,9 @@ requires-dist = [
     { name = "pydantic-settings" },
     { name = "python-dotenv" },
     { name = "python-multipart" },
-    { name = "ruff" },
     { name = "sqlalchemy" },
     { name = "tzdata" },
     { name = "uvicorn", extras = ["standard"] },
-    { name = "websockets" },
 ]
 
 [package.metadata.requires-dev]
@@ -465,6 +454,7 @@ dev = [
     { name = "httpx" },
     { name = "hypothesis" },
     { name = "pytest" },
+    { name = "ruff" },
 ]
 
 [[package]]

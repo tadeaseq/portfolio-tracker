@@ -1,7 +1,8 @@
 # Portfolio Tracker (MVP skeleton)
 
-Cross-broker portfolio tracking - aggregates positions from XTB (API) and
-Trading212 (CSV import) into one dashboard.
+Cross-broker portfolio tracking - aggregates positions from Trading212 (CSV
+import) and XTB into one dashboard, with a Czech tax report. (XTB switched its
+API off on 14 March 2025, so XTB data has to come from the xStation export.)
 
 ## Running locally
 
@@ -77,17 +78,22 @@ the Next.js server calls `http://backend:8000`).
 ## What's here vs. what's still missing
 
 Included:
-- DB models: User, BrokerAccount, Position, Transaction
-- T212 CSV parser + position aggregation (weighted avg cost)
-- XTB WebSocket API client stub (login + get open positions)
-- `/portfolio` endpoint (aggregated view) and `/portfolio/upload/t212`
-- Minimal Next.js dashboard that renders the aggregated table
+- T212 CSV import: several files at once, duplicates skipped, fees and the
+  broker's exchange rate kept, rows the app can't account for reported
+- Positions, open lots (FIFO/LIFO) and a holding-period table (time test)
+- Czech tax report: FIFO across accounts, CNB daily rate / GFŘ unified rate /
+  the broker's rate, export for the tax return
+- Dashboard: positions, cost basis per currency and in CZK (CNB rate), broker
+  filter; a value chart that still uses *simulated* prices
+- Deployment to a small server with CI deploys and backups (`deploy/`)
 
 Not yet built (next steps, roughly in priority order):
-1. Auth (no login system yet - `/portfolio` returns everyone's positions)
-2. Wiring the XTB client into an actual endpoint + storing XTB positions
-   as `Position` rows (same shape as T212's)
-3. A UI to create/manage BrokerAccount records and upload files
-4. Alembic migrations instead of `create_all` (fine for now, not for prod)
-5. IBKR integration
-6. Fees, performance, and tax-reporting views
+1. Real market prices (the value chart is a simulation until then)
+2. XTB import from the xStation export (Account history → Cash operations) -
+   XTB's WebSocket API no longer exists
+3. A UI to create/manage broker accounts (`app.dev_seed` creates one T212
+   account)
+4. Alembic migrations: `create_all` adds new tables but never new columns, so a
+   model change needs a migration once there is data on the server
+5. Auth (not needed while the app is only reachable through Tailscale)
+6. IBKR integration
