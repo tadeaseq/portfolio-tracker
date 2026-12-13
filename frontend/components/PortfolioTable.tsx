@@ -48,7 +48,7 @@ export default function PortfolioTable({ positions, fx }: { positions: Position[
     return (
       <div className="border border-dashed border-line p-14 text-center text-ink-soft">
         <strong className="block font-serif text-ink text-[1.1rem] mb-1.5 font-semibold">No positions yet</strong>
-        Upload a T212 export or connect a broker to get started.
+        Import a T212 or XTB export to get started.
       </div>
     );
   }
