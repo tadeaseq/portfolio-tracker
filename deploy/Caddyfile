@@ -1,0 +1,26 @@
+# One address for the whole app: /api/* goes to the backend (with /api stripped),
+# everything else to the frontend. Plain HTTP on localhost only - HTTPS and access
+# control come from Tailscale (`tailscale serve`), nothing is exposed to the internet.
+:80 {
+	encode gzip
+
+	# CSV exports from brokers are small; this only stops a runaway upload from filling memory
+	request_body {
+		max_size 50MB
+	}
+
+	header {
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy same-origin
+		-Server
+	}
+
+	handle_path /api/* {
+		reverse_proxy backend:8000
+	}
+
+	handle {
+		reverse_proxy frontend:3000
+	}
+}

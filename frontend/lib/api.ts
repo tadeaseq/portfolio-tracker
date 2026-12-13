@@ -1,4 +1,15 @@
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+// Where the backend is.
+// - In the browser: NEXT_PUBLIC_API_URL, baked in at build time. In the Docker
+//   deployment it is "/api" (same origin, the reverse proxy forwards it).
+// - On the Next.js server (pages that load data before rendering): API_INTERNAL_URL,
+//   read at runtime - a relative "/api" means nothing there. In Docker it is
+//   http://backend:8000.
+// Local development needs neither: both default to http://localhost:8000.
+const LOCAL_BACKEND = "http://localhost:8000";
+export const API_BASE_URL =
+  typeof window === "undefined"
+    ? process.env.API_INTERNAL_URL || process.env.NEXT_PUBLIC_API_URL || LOCAL_BACKEND
+    : process.env.NEXT_PUBLIC_API_URL || LOCAL_BACKEND;
 
 export interface Position {
   ticker: string;

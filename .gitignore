@@ -17,6 +17,7 @@ __pycache__/
 frontend/node_modules/
 frontend/.next/
 frontend/out/
+frontend/*.tsbuildinfo
 frontend/.env.local
 frontend/.env.*.local
 frontend/npm-debug.log*
@@ -25,6 +26,11 @@ frontend/yarn-error.log*
 
 # --- Local data: the SQLite database (your portfolio!) ---
 backend/data/
+
+# --- Server deployment (deploy/): settings of the server, deploy state ---
+deploy/.env
+.deployed-sha
+.deploy.lock
 
 # --- Local dev script artifacts (start.sh) ---
 backend.dev.log

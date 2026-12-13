@@ -47,9 +47,9 @@ jobs:
           --health-retries 10
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
           cache-dependency-glob: backend/uv.lock
@@ -68,9 +68,9 @@ jobs:
         working-directory: backend
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
           cache-dependency-glob: backend/uv.lock
@@ -91,9 +91,9 @@ jobs:
         working-directory: backend
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
           cache-dependency-glob: backend/uv.lock
@@ -114,9 +114,9 @@ jobs:
         working-directory: frontend
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
           cache: npm
@@ -127,3 +127,49 @@ jobs:
 
       - name: Type check
         run: npx tsc --noEmit
+
+  docker:
+    name: Docker stack (${{ matrix.arch }})
+    # The production setup end to end: images, compose, proxy, deploy.sh with rollback,
+    # backup.sh and restore.sh (deploy/test-stack.sh). ARM too - Oracle's free VM and a
+    # Raspberry Pi are ARM machines.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86
+            runner: ubuntu-latest
+          - arch: ARM
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Build, deploy and test the stack
+        run: deploy/test-stack.sh
+
+      # on failure the script prints the containers' logs itself
+
+  server-setup:
+    name: Server setup (${{ matrix.arch }})
+    # deploy/setup-server.sh for real on a fresh Ubuntu 24.04 (what Oracle's image is):
+    # packages, Tailscale, the deploy user, directories, the systemd backup timer, the
+    # first deploy, a second run, a deploy sent over stdin (deploy/test-setup.sh).
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86
+            runner: ubuntu-24.04
+          - arch: ARM
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up a server and test it
+        run: sudo -E deploy/test-setup.sh

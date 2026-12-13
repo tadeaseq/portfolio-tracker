@@ -1,0 +1,73 @@
+name: Deploy
+
+# Deploys main to the server after CI passed on it (or by hand: Actions -> Deploy ->
+# Run workflow). The runner joins the tailnet as an ephemeral tag:ci node and runs
+# deploy/deploy.sh on the server over Tailscale SSH. Setup: deploy/README.md.
+#
+# Repository settings it needs (Settings -> Secrets and variables -> Actions):
+#   variable DEPLOY_HOST          the server's Tailscale name, e.g. portfolio.tail1234.ts.net
+#   secret   TS_OAUTH_CLIENT_ID   Tailscale trust credential: client ID
+#   secret   TS_AUDIENCE          ... audience (workload identity federation, recommended)
+#     or     TS_OAUTH_SECRET      ... client secret (OAuth client), instead of TS_AUDIENCE
+#                                 (the action uses the audience when both are set)
+# Without DEPLOY_HOST the job is skipped, so forks and an unconfigured repo stay green.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write   # GitHub OIDC token for Tailscale workload identity federation
+
+# one deploy at a time, never cancel one halfway
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy to the server
+    if: >-
+      vars.DEPLOY_HOST != '' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # workflow_run: the commit CI tested; manual run: the head of the chosen branch
+      # (the server refuses anything that is not on main)
+      SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+      DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.SHA }}
+          persist-credentials: false
+
+      # An ephemeral node, removed from the tailnet when the job ends.
+      - name: Join the tailnet as tag:ci
+        uses: tailscale/github-action@v4
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          audience: ${{ secrets.TS_AUDIENCE }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+          ping: ${{ vars.DEPLOY_HOST }}
+
+      # The script comes from the commit being deployed, so changes to it apply right away.
+      # Host key: accepted on first sight - the connection itself is authenticated by
+      # Tailscale (only a node of this tailnet can have this name).
+      - name: Deploy ${{ env.SHA }}
+        run: |
+          ssh -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=30 \
+            "deploy@$DEPLOY_HOST" 'bash -s' -- "$SHA" < deploy/deploy.sh
+
+      - name: Summary
+        if: success()
+        run: |
+          echo "Deployed \`$SHA\` to https://$DEPLOY_HOST" >> "$GITHUB_STEP_SUMMARY"
