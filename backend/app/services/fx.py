@@ -57,6 +57,10 @@ class FxUnavailable(Exception):
     """Rates for a date/currency could not be obtained."""
 
 
+class FxDownloadFailed(FxUnavailable):
+    """The CNB file could not be downloaded at all (no connection, server down)."""
+
+
 # --- parsing ----------------------------------------------------------------
 
 _DATE_FORMATS = ("%d.%m.%Y", "%d.%b.%Y", "%d %b %Y", "%d-%b-%Y", "%Y-%m-%d")
@@ -155,7 +159,7 @@ def fetch_year_text(year: int) -> str:
             errors.append(f"{url}: unexpected content")
         except (OSError, ValueError, http.client.HTTPException) as e:  # network, HTTP, bad URL
             errors.append(f"{url}: {e}")
-    raise FxUnavailable(
+    raise FxDownloadFailed(
         f"Nepodařilo se stáhnout kurzy ČNB pro rok {year}. "
         "Zkontroluj připojení k internetu, nebo nahraj roční soubor kurzů ručně "
         "(POST /portfolio/tax/fx/upload). Detail: " + " | ".join(errors)

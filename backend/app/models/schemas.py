@@ -1,6 +1,7 @@
 from datetime import date, datetime
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, StringConstraints
 
 
 class PositionOut(BaseModel):
@@ -52,6 +53,13 @@ class CzkRatesOut(BaseModel):
     date: date
     rates: dict[str, float]  # CZK per 1 unit
     missing: list[str]  # codes the CNB has no rate for
+
+
+class BrokerAccountIn(BaseModel):
+    """A new broker account (POST /portfolio/accounts)."""
+
+    broker: Literal["T212", "XTB"]  # brokers with an importer
+    display_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 
 
 class BrokerAccountOut(BaseModel):

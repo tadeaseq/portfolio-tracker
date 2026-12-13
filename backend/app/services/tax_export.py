@@ -32,7 +32,7 @@ NBSP = "\u00a0"
 FX_LABELS = {
     "cnb": "denní kurz ČNB ke dni obchodu (§ 38 odst. 1 ZDP)",
     "gfr": "jednotný kurz GFŘ roku obchodu (§ 38 odst. 1 ZDP)",
-    "broker": "skutečné korunové částky podle převodu brokera (T212)",
+    "broker": "skutečné korunové částky podle převodu brokera (T212, XTB)",
 }
 STATUS_LABELS = {
     "taxable": "zdanitelné",

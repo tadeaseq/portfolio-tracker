@@ -355,7 +355,7 @@ export default function TaxReport({ refreshKey = 0 }: { refreshKey?: number }) {
             FIFO napříč brokery podle ISIN; zákon konkrétní metodu nepředepisuje, FIFO je běžná praxe. Limit se počítá za
             celý kalendářní rok, výklad (co se do něj sčítá) je sporný a lze ho přepnout výše. Zdanitelný základ za rok
             nejde pod nulu. Poplatky brokera a konverze se berou jako výdaj. Přepočet do Kč: denní kurz ČNB nebo jednotný kurz GFŘ
-            podle § 38 (v jednom roce nelze míchat), nebo pro srovnání skutečné korunové částky podle převodu T212 – zda je lze použít místo kurzu ČNB, je
+            podle § 38 (v jednom roce nelze míchat), nebo pro srovnání skutečné korunové částky podle převodu brokera (T212, XTB) – zda je lze použít místo kurzu ČNB, je
             sporné, ověř si to u poradce.
           </p>
         </>
@@ -367,7 +367,7 @@ export default function TaxReport({ refreshKey = 0 }: { refreshKey?: number }) {
 const FX_LABEL: Record<FxMethod, string> = {
   cnb: "Kurz ČNB",
   gfr: "Jednotný kurz GFŘ",
-  broker: "Kurz T212",
+  broker: "Kurz brokera",
 };
 const FX_METHODS: FxMethod[] = ["cnb", "gfr", "broker"];
 
@@ -434,8 +434,8 @@ function FxComparisonTable({ report, active }: { report: TaxReportData; active: 
       )}
       {broker && broker.fx_fallback_trades > 0 && (
         <p className="text-[0.74rem] text-ink-soft mt-1.5 mb-0">
-          Kurz T212: {broker.fx_fallback_trades} obchodů nemá v CSV převod do Kč (vypořádány v USD/EUR), u nich je
-          použit kurz ČNB.
+          Kurz brokera: {broker.fx_fallback_trades} obchodů nemá v exportu převod do Kč (vypořádány v USD/EUR), u
+          nich je použit kurz ČNB.
         </p>
       )}
     </div>

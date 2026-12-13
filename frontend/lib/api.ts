@@ -64,7 +64,11 @@ export interface UploadResult {
   duplicates_skipped: number;
   positions: number;
   files: UploadFileReport[];
+  currency?: string; // XTB: the account currency used
+  unresolved_symbols?: string[]; // XTB: symbols whose price currency is unknown (not imported)
 }
+
+export type ImportBroker = "T212" | "XTB"; // brokers the app can import from
 
 export type LotMethod = "fifo" | "lifo";
 
@@ -122,24 +126,49 @@ export async function getLots(method: LotMethod): Promise<Lot[]> {
   return res.json();
 }
 
-export async function uploadT212Csv(brokerAccountId: string, files: File[]): Promise<UploadResult> {
+/** The backend's explanation of a failed request (e.g. "CSV is missing expected columns"). */
+async function errorMessage(res: Response, fallback: string): Promise<string> {
+  try {
+    const body = await res.json();
+    if (typeof body?.detail === "string") return body.detail;
+    if (Array.isArray(body?.detail) && body.detail[0]?.msg) return body.detail[0].msg;
+  } catch {
+    /* keep the generic message */
+  }
+  return `${fallback}: ${res.status}`;
+}
+
+async function uploadFiles(url: string, files: File[]): Promise<UploadResult> {
   const formData = new FormData();
   files.forEach((f) => formData.append("file", f)); // same field repeated = several files
-
-  const res = await fetch(
-    `${API_BASE_URL}/portfolio/upload/t212?broker_account_id=${encodeURIComponent(brokerAccountId)}`,
-    { method: "POST", body: formData }
-  );
+  const res = await fetch(url, { method: "POST", body: formData });
   if (!res.ok) {
-    // surface the backend's explanation (e.g. "CSV is missing expected columns")
-    let message = `Upload failed: ${res.status}`;
-    try {
-      const body = await res.json();
-      if (typeof body?.detail === "string") message = body.detail;
-    } catch {
-      /* keep the generic message */
-    }
-    throw new Error(message);
+    throw new Error(await errorMessage(res, "Upload failed"));
+  }
+  return res.json();
+}
+
+export async function uploadT212Csv(brokerAccountId: string, files: File[]): Promise<UploadResult> {
+  return uploadFiles(
+    `${API_BASE_URL}/portfolio/upload/t212?broker_account_id=${encodeURIComponent(brokerAccountId)}`,
+    files
+  );
+}
+
+/** XTB "Cash operations" exports (CSV or XLSX). `currency` = the XTB account's currency. */
+export async function uploadXtbExport(brokerAccountId: string, files: File[], currency: string): Promise<UploadResult> {
+  const params = new URLSearchParams({ broker_account_id: brokerAccountId, currency });
+  return uploadFiles(`${API_BASE_URL}/portfolio/upload/xtb?${params}`, files);
+}
+
+export async function createBrokerAccount(broker: ImportBroker, displayName: string): Promise<BrokerAccount> {
+  const res = await fetch(`${API_BASE_URL}/portfolio/accounts`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ broker, display_name: displayName }),
+  });
+  if (!res.ok) {
+    throw new Error(await errorMessage(res, "Could not create the account"));
   }
   return res.json();
 }

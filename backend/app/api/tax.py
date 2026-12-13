@@ -37,12 +37,15 @@ def load_trade_records(db: Session) -> tuple[list[TradeRecord], int]:
     t212_accounts = {
         a.id for a in db.query(BrokerAccount).filter(BrokerAccount.broker_type == BrokerType.T212)
     }
+    xtb_accounts = {
+        a.id for a in db.query(BrokerAccount).filter(BrokerAccount.broker_type == BrokerType.XTB)
+    }
     fees_by_tx: dict[str, list[tuple[str, float, str]]] = defaultdict(list)
     for f in db.query(TransactionFee).all():
         fees_by_tx[f.transaction_id].append((f.kind, f.amount, f.currency))
     details = {d.transaction_id: d for d in db.query(TradeDetail).all()}
     broker_rates = {f.transaction_id: f.czk_per_unit for f in db.query(TradeFx).all()}
-    isins = infer_isins(txs, details, t212_accounts)  # also for rows of the old version
+    isins = infer_isins(txs, details, t212_accounts, xtb_accounts)  # also old rows and XTB
 
     records = []
     legacy = 0

@@ -389,7 +389,7 @@ def compute_tax_report(
                 "code": "unmatched_sales",
                 "message": (
                     f"{len(missing)} prodejů ({len(tickers)} titulů: {shown}) nemá v nahrané historii "
-                    "odpovídající nákupy – chybí starší exporty z T212. Tyto kusy v přehledu nejsou, "
+                    "odpovídající nákupy – chybí starší exporty od brokera. Tyto kusy v přehledu nejsou, "
                     "takže hrubý a zdanitelný zisk jsou neúplné. Jejich tržby se do limitu započítávají."
                 ),
             }

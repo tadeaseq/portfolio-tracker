@@ -1,8 +1,9 @@
 # Portfolio Tracker (MVP skeleton)
 
-Cross-broker portfolio tracking - aggregates positions from Trading212 (CSV
-import) and XTB into one dashboard, with a Czech tax report. (XTB switched its
-API off on 14 March 2025, so XTB data has to come from the xStation export.)
+Cross-broker portfolio tracking - aggregates positions from Trading212 and XTB
+(imports of their exports) into one dashboard, with a Czech tax report. (XTB
+switched its API off on 14 March 2025, so XTB data comes from the xStation
+export.)
 
 ## Running locally
 
@@ -80,6 +81,11 @@ the Next.js server calls `http://backend:8000`).
 Included:
 - T212 CSV import: several files at once, duplicates skipped, fees and the
   broker's exchange rate kept, rows the app can't account for reported
+- XTB import of the xStation export (Account history → Cash operations, XLSX
+  or CSV, any platform language): trades from the comments, XTB's conversion
+  kept as the broker rate, price currency from the exchange suffix or CNB
+  rates; the same share at XTB and T212 counts as one security
+- Broker accounts can be added in the UI (each XTB currency account is one)
 - Positions, open lots (FIFO/LIFO) and a holding-period table (time test)
 - Czech tax report: FIFO across accounts, CNB daily rate / GFŘ unified rate /
   the broker's rate, export for the tax return
@@ -89,11 +95,8 @@ Included:
 
 Not yet built (next steps, roughly in priority order):
 1. Real market prices (the value chart is a simulation until then)
-2. XTB import from the xStation export (Account history → Cash operations) -
-   XTB's WebSocket API no longer exists
-3. A UI to create/manage broker accounts (`app.dev_seed` creates one T212
-   account)
-4. Alembic migrations: `create_all` adds new tables but never new columns, so a
+2. Renaming / deleting broker accounts and undoing an import
+3. Alembic migrations: `create_all` adds new tables but never new columns, so a
    model change needs a migration once there is data on the server
-5. Auth (not needed while the app is only reachable through Tailscale)
-6. IBKR integration
+4. Auth (not needed while the app is only reachable through Tailscale)
+5. IBKR integration
