@@ -1,0 +1,51 @@
+name: Server check
+
+# Once a day: is the server up, the app answering, last night's backup there, the disk
+# not full? (deploy/check.sh, over Tailscale SSH like the deploy.) A failed run is an
+# e-mail from GitHub - e.g. when Oracle stops an idle Always Free machine.
+# Skipped until the repository variable DEPLOY_HOST is set (see deploy/README.md).
+#
+# Note: GitHub pauses scheduled workflows of a repository without activity for 60 days;
+# it says so by e-mail, and one click re-enables it.
+
+on:
+  schedule:
+    - cron: "41 5 * * *"   # 06:41 / 07:41 in Prague
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write   # GitHub OIDC token for Tailscale workload identity federation
+
+concurrency:
+  group: deploy-production   # not in the middle of a deploy
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check the server
+    if: vars.DEPLOY_HOST != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Join the tailnet as tag:ci
+        uses: tailscale/github-action@v4
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          audience: ${{ secrets.TS_AUDIENCE }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+          ping: ${{ vars.DEPLOY_HOST }}
+
+      - name: Check
+        run: |
+          ssh -o StrictHostKeyChecking=accept-new -o ConnectTimeout=30 \
+            "deploy@$DEPLOY_HOST" 'bash -s' < deploy/check.sh | tee check.txt
+          { echo '```'; cat check.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

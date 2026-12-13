@@ -139,6 +139,13 @@ echo "garbage" > "$WORK/garbage.db"
 if "$WORK/app/deploy/restore.sh" "$WORK/garbage.db" 2>/dev/null; then fail "restore accepted a broken file"; fi
 [ "$(positions)" = "6" ] || fail "a refused restore must not touch the data"
 
+step "check.sh: all fine, then a missing backup is a problem"
+APP_DIR="$WORK/app" bash -s < "$WORK/app/deploy/check.sh" || fail "check.sh on a healthy stack"
+mkdir "$WORK/no-backups"
+sed -i "s|^BACKUP_DIR=.*|BACKUP_DIR=$WORK/no-backups|" "$WORK/app/deploy/.env"
+if APP_DIR="$WORK/app" bash -s < "$WORK/app/deploy/check.sh" >/dev/null; then fail "check.sh missed that there is no backup"; fi
+sed -i "s|^BACKUP_DIR=.*|BACKUP_DIR=$WORK/backups|" "$WORK/app/deploy/.env"
+
 step "Deploy refuses commits that are not on main"
 git_q -C "$WORK/origin" checkout --quiet -b feature
 echo "# feature" >> "$WORK/origin/README.md"

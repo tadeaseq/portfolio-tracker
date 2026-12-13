@@ -114,6 +114,10 @@ GitHub: merge do main ─▶ CI ─▶ workflow Deploy ─▶ (Tailscale SSH) �
 Vyzkoušej *Actions → Deploy → Run workflow*. Od té doby se každý push/merge do `main`
 po zelené CI nasadí sám. Bez `DEPLOY_HOST` se deploy job jen přeskočí.
 
+Každé ráno navíc workflow *Server check* (`deploy/check.sh`) ověří, že server běží,
+aplikace odpovídá, noční záloha proběhla a disk není plný. Když něco nesedí – třeba
+Oracle zastavil nečinnou instanci – **přijde ti e-mail od GitHubu** o neúspěšném běhu.
+
 ## Běžná obsluha (na serveru)
 
 ```bash
@@ -122,6 +126,7 @@ alias dc='sudo -u deploy docker compose -f /opt/portfolio-tracker/deploy/compose
 
 dc ps                          # co běží
 dc logs -f backend             # logy (backend / frontend / proxy)
+sudo -u deploy deploy/check.sh # je všechno v pořádku? (to samé dělá denní Server check)
 
 # ruční deploy nejnovějšího main
 sudo -u deploy git fetch origin && sudo -u deploy deploy/deploy.sh "$(sudo -u deploy git rev-parse origin/main)"
@@ -188,6 +193,7 @@ karta.
 
 | Problém | Příčina / řešení |
 |---|---|
+| E-mail „Server check failed“ | v logu běhu je seznam problémů; když nejde ani `tailscale ping`, server neběží (Oracle ho zastavil?) – spusť ho v konzoli |
 | Deploy job je *skipped* | chybí proměnná `DEPLOY_HOST` |
 | Krok Tailscale skončí chybou nebo timeoutem pingu | server neběží (Oracle ho zastavil?), nebo chybí `tag:ci` v policy / špatné credentials |
 | `Permission denied` při SSH z Actions | v policy chybí pravidlo `ssh` pro `tag:ci` → `tag:server`, uživatel `deploy` |
