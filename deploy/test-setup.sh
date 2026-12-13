@@ -62,6 +62,10 @@ backup="$(find "$BACKUP_DIR" -name 'portfolio-*-daily.db.gz' | head -n1)"
 [ -n "$backup" ] || { journalctl -u portfolio-backup.service --no-pager | tail -20; fail "no daily backup"; }
 [ "$(stat -c %U "$backup")" = "deploy" ] || fail "backup is not owned by deploy"
 
+step "check.sh as the deploy user, like the daily workflow"
+# shellcheck disable=SC2024  # on purpose: the script arrives on stdin, as over SSH
+sudo -u deploy -H bash -s < "$APP_DIR/deploy/check.sh" || fail "check.sh on a fresh server"
+
 step "A second run changes nothing it should not"
 echo "BACKUP_KEEP=7" | sudo -u deploy tee -a "$APP_DIR/deploy/.env" >/dev/null
 REPO_URL="$ORIGIN" SKIP_TAILSCALE=1 HTTP_PORT=9999 "$REPO/deploy/setup-server.sh"
