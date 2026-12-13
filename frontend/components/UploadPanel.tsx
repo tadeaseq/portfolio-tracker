@@ -42,7 +42,7 @@ function storedCurrency(accountId: string): string {
   }
 }
 
-export default function UploadPanel({ onUploaded }: { onUploaded: () => void }) {
+export default function UploadPanel({ onUploaded, refreshKey }: { onUploaded: () => void; refreshKey: number }) {
   const [accounts, setAccounts] = useState<BrokerAccount[]>([]);
   const [accountId, setAccountId] = useState("");
   const [currency, setCurrency] = useState("CZK"); // of the selected XTB account
@@ -61,15 +61,19 @@ export default function UploadPanel({ onUploaded }: { onUploaded: () => void }) 
         const importable = all.filter((a) => isImportBroker(a.broker));
         setAccounts(importable);
         const pick = select ?? importable[0]?.id ?? "";
-        setAccountId((current) => (select || !current ? pick : current));
+        // keep the selection unless it is gone (deleted) or a new account was just added
+        setAccountId((current) =>
+          select || !current || !importable.some((a) => a.id === current) ? pick : current
+        );
       })
       .catch(() => setStatus({ kind: "err", text: "Could not load broker accounts." }))
       .finally(() => setLoaded(true));
   }, []);
 
+  // again after accounts change elsewhere (renamed or deleted in "Accounts & data")
   useEffect(() => {
     loadAccounts();
-  }, [loadAccounts]);
+  }, [loadAccounts, refreshKey]);
 
   useEffect(() => {
     if (accountId) setCurrency(storedCurrency(accountId));

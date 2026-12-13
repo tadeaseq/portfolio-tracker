@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { CzkRates, Position, Transaction } from "@/lib/api";
 import { getCzkRates, getTransactions, toCzk } from "@/lib/api";
+import AccountsPanel from "./AccountsPanel";
 import BrokerNav from "./BrokerNav";
 import ChartPanel from "./ChartPanel";
 import PortfolioTable from "./PortfolioTable";
@@ -93,7 +94,7 @@ export default function PortfolioDashboard({ positions }: { positions: Position[
       <div className="grid grid-cols-1 md:grid-cols-[200px_1fr] gap-8 items-start">
         <div>
           <BrokerNav brokers={brokers} counts={counts} active={activeBroker} onSelect={setActiveBroker} />
-          <UploadPanel onUploaded={handleUploaded} />
+          <UploadPanel onUploaded={handleUploaded} refreshKey={refreshKey} />
         </div>
         <PortfolioTable positions={filtered} fx={fx} />
       </div>
@@ -101,6 +102,8 @@ export default function PortfolioDashboard({ positions }: { positions: Position[
       <TaxLotsTable brokerFilter={activeBroker} refreshKey={refreshKey} />
 
       <TaxReport refreshKey={refreshKey} />
+
+      <AccountsPanel refreshKey={refreshKey} onChanged={handleUploaded} />
     </div>
   );
 }

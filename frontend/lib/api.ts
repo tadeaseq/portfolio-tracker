@@ -48,6 +48,9 @@ export interface BrokerAccount {
   id: string;
   broker: string; // "T212" | "XTB" | "IBKR"
   display_name: string | null;
+  trades: number; // stored buys and sells
+  last_trade_at: string | null; // ISO datetime (UTC)
+  last_import_at: string | null; // ISO datetime (UTC)
 }
 
 export interface UploadFileReport {
@@ -160,6 +163,27 @@ export async function uploadXtbExport(brokerAccountId: string, files: File[], cu
   const params = new URLSearchParams({ broker_account_id: brokerAccountId, currency });
   return uploadFiles(`${API_BASE_URL}/portfolio/upload/xtb?${params}`, files);
 }
+
+export async function renameBrokerAccount(id: string, displayName: string): Promise<BrokerAccount> {
+  const res = await fetch(`${API_BASE_URL}/portfolio/accounts/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ display_name: displayName }),
+  });
+  if (!res.ok) throw new Error(await errorMessage(res, "Could not rename the account"));
+  return res.json();
+}
+
+/** Removes everything imported into the account; with `deleteAccount` the account too. */
+export async function clearBrokerAccount(id: string, deleteAccount: boolean): Promise<{ removed_transactions: number }> {
+  const path = `${API_BASE_URL}/portfolio/accounts/${encodeURIComponent(id)}` + (deleteAccount ? "" : "/transactions");
+  const res = await fetch(path, { method: "DELETE" });
+  if (!res.ok) throw new Error(await errorMessage(res, "Could not remove the data"));
+  return res.json();
+}
+
+/** Link target: the whole database as one SQLite file. */
+export const backupUrl = `${API_BASE_URL}/portfolio/backup`;
 
 export async function createBrokerAccount(broker: ImportBroker, displayName: string): Promise<BrokerAccount> {
   const res = await fetch(`${API_BASE_URL}/portfolio/accounts`, {

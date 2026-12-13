@@ -80,7 +80,6 @@ build_images() {
 # serving: a failed build changes nothing that is running.
 start_containers() {
   compose up -d --remove-orphans --wait --wait-timeout "${WAIT_TIMEOUT:-300}" \
-    && compose exec -T backend python -m app.dev_seed >/dev/null \
     && check_health
 }
 

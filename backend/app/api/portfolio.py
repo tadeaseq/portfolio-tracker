@@ -1,27 +1,35 @@
 import os
 import re
 import shutil
+import sqlite3
 import tempfile
 import threading
 from collections import Counter
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse
+from sqlalchemy import func
+from starlette.background import BackgroundTask
 
 from app.api.deps import DbSession
 from app.api.tax import get_fx_service
 from app.api.tax import router as tax_router
+from app.core.database import engine
 from app.models.models import (
     BrokerAccount,
     BrokerType,
+    ImportRecord,
     Position,
     Transaction,
     User,
     gen_uuid,
+    utcnow,
 )
 from app.models.schemas import (
     BrokerAccountIn,
     BrokerAccountOut,
+    BrokerAccountUpdate,
     CzkRatesOut,
     LotOut,
     PortfolioSummary,
@@ -163,14 +171,103 @@ def czk_rates(
     return CzkRatesOut(date=fx.today, rates=rates, missing=missing)
 
 
+def _account_out(db, a: BrokerAccount) -> BrokerAccountOut:
+    trades, last_trade = (
+        db.query(func.count(Transaction.id), func.max(Transaction.executed_at))
+        .filter(Transaction.broker_account_id == a.id, Transaction.side.in_(("BUY", "SELL")))
+        .one()
+    )
+    last_import = db.query(func.max(ImportRecord.imported_at)).filter(ImportRecord.broker_account_id == a.id).scalar()
+    return BrokerAccountOut(
+        id=a.id, broker=a.broker_type.value, display_name=a.display_name,
+        trades=trades, last_trade_at=last_trade, last_import_at=last_import,
+    )
+
+
 @router.get("/accounts", response_model=list[BrokerAccountOut])
 def get_accounts(db: DbSession):
-    """Connected broker accounts (the UI needs an id to upload a CSV to)."""
+    """Connected broker accounts, with how many trades they hold and when they were last
+    imported into (the UI needs an id to upload to)."""
     accounts = db.query(BrokerAccount).order_by(BrokerAccount.created_at).all()
-    return [
-        BrokerAccountOut(id=a.id, broker=a.broker_type.value, display_name=a.display_name)
-        for a in accounts
-    ]
+    return [_account_out(db, a) for a in accounts]
+
+
+def _account_or_404(db, account_id: str) -> BrokerAccount:
+    account = db.get(BrokerAccount, account_id)
+    if account is None:
+        raise HTTPException(status_code=404, detail="Broker account not found")
+    return account
+
+
+@router.patch("/accounts/{account_id}", response_model=BrokerAccountOut)
+def rename_account(account_id: str, body: BrokerAccountUpdate, db: DbSession):
+    account = _account_or_404(db, account_id)
+    account.display_name = body.display_name
+    db.commit()
+    return _account_out(db, account)
+
+
+def _clear_account(db, account_id: str) -> int:
+    """Remove everything imported into an account. Returns how many trades went."""
+    with _import_lock:  # not in the middle of an import into it
+        # fee details, FX and trade IDs go with their transaction (ON DELETE CASCADE)
+        n = db.query(Transaction).filter(Transaction.broker_account_id == account_id).delete(synchronize_session=False)
+        db.query(Position).filter(Position.broker_account_id == account_id).delete(synchronize_session=False)
+        db.query(UnsupportedRowModel).filter(UnsupportedRowModel.broker_account_id == account_id).delete(
+            synchronize_session=False
+        )
+        db.query(ImportRecord).filter(ImportRecord.broker_account_id == account_id).delete(synchronize_session=False)
+    return n
+
+
+@router.delete("/accounts/{account_id}/transactions")
+def clear_account(account_id: str, db: DbSession):
+    """
+    Forget everything imported into an account (trades, positions, warnings), keeping the
+    account - e.g. after importing a file into the wrong one. Import the right files again
+    afterwards. (deploy/backup.sh keeps nightly copies of the database, and GET
+    /portfolio/backup downloads one, if you want to be able to go back.)
+    """
+    _account_or_404(db, account_id)
+    removed = _clear_account(db, account_id)
+    db.commit()
+    return {"removed_transactions": removed}
+
+
+@router.delete("/accounts/{account_id}")
+def delete_account(account_id: str, db: DbSession):
+    """Delete an account with everything imported into it."""
+    account = _account_or_404(db, account_id)
+    removed = _clear_account(db, account_id)
+    db.delete(account)
+    db.commit()
+    return {"removed_transactions": removed}
+
+
+@router.get("/backup")
+def download_backup():
+    """
+    The whole database as one SQLite file - a consistent copy, taken while the app runs.
+    Keep it somewhere safe; deploy/restore.sh puts it back (or point DATABASE_URL at it).
+    """
+    url = engine.url
+    if url.get_backend_name() != "sqlite" or not url.database or url.database == ":memory:":
+        raise HTTPException(status_code=501, detail="Only for the SQLite database - back up Postgres with pg_dump.")
+    fd, path = tempfile.mkstemp(prefix="portfolio-backup-", suffix=".db")
+    os.close(fd)
+    try:
+        src = sqlite3.connect(f"file:{url.database}?mode=ro", uri=True, timeout=30)
+        dst = sqlite3.connect(path)
+        with dst:
+            src.backup(dst)
+        dst.close()
+        src.close()
+    except Exception:
+        os.unlink(path)
+        raise
+    name = f"portfolio-{utcnow():%Y%m%d-%H%M%S}.db"
+    return FileResponse(path, filename=name, media_type="application/vnd.sqlite3",
+                        background=BackgroundTask(os.unlink, path))
 
 
 @router.post("/accounts", response_model=BrokerAccountOut, status_code=201)
@@ -185,10 +282,10 @@ def create_account(body: BrokerAccountIn, db: DbSession):
         user = User(email="owner@localhost")
         db.add(user)
         db.flush()
-    acc = BrokerAccount(user_id=user.id, broker_type=BrokerType(body.broker), display_name=body.display_name.strip())
+    acc = BrokerAccount(user_id=user.id, broker_type=BrokerType(body.broker), display_name=body.display_name)
     db.add(acc)
     db.commit()
-    return BrokerAccountOut(id=acc.id, broker=acc.broker_type.value, display_name=acc.display_name)
+    return _account_out(db, acc)
 
 
 def _get_account(db, broker_account_id: str, broker: BrokerType) -> BrokerAccount:
@@ -225,6 +322,15 @@ def _unsupported_report(rows: list[UnsupportedRow]) -> list[dict]:
         }
         for u in rows
     ]
+
+
+def _log_import(db, broker_account_id: str, reports: list[dict]) -> None:
+    db.add(ImportRecord(
+        broker_account_id=broker_account_id,
+        files=", ".join(r["filename"] for r in reports)[:1000],
+        added=sum(r["added"] for r in reports),
+        duplicates=sum(r["duplicates"] for r in reports),
+    ))
 
 
 def _recompute_positions(db, broker_account_id: str) -> int:
@@ -430,6 +536,7 @@ def _import_t212(broker_account_id: str, file: list[UploadFile], db) -> dict:
 
     # 3) recompute positions from the account's full history
     open_positions = _recompute_positions(db, broker_account_id)
+    _log_import(db, broker_account_id, reports)
     db.commit()
 
     return {
@@ -577,6 +684,7 @@ def _import_xtb(broker_account_id: str, file: list[UploadFile], db, fx: FxServic
     ).delete(synchronize_session=False)
 
     open_positions = _recompute_positions(db, broker_account_id)
+    _log_import(db, broker_account_id, reports)
     db.commit()
     return {
         "imported_transactions": total_added,

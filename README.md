@@ -85,7 +85,9 @@ Included:
   or CSV, any platform language): trades from the comments, XTB's conversion
   kept as the broker rate, price currency from the exchange suffix or CNB
   rates; the same share at XTB and T212 counts as one security
-- Broker accounts can be added in the UI (each XTB currency account is one)
+- Broker accounts in the UI: add (each XTB currency account is one), rename,
+  clear the imported trades, delete; last import per account; download of the
+  whole database as a backup
 - Positions, open lots (FIFO/LIFO) and a holding-period table (time test)
 - Czech tax report: FIFO across accounts, CNB daily rate / GFŘ unified rate /
   the broker's rate, export for the tax return
@@ -94,8 +96,10 @@ Included:
 - Deployment to a small server with CI deploys and backups (`deploy/`)
 
 Not yet built (next steps, roughly in priority order):
-1. Real market prices (the value chart is a simulation until then)
-2. Renaming / deleting broker accounts and undoing an import
+1. Real market prices (the value chart is a simulation until then) - needs a
+   data source: free keyless ones are gone or unofficial (Stooq wants an API key
+   since 2026), so this is a choice of provider (and maybe an API key)
+2. Dividends for the tax return (foreign dividends + tax withheld, per country)
 3. Alembic migrations: `create_all` adds new tables but never new columns, so a
    model change needs a migration once there is data on the server
 4. Auth (not needed while the app is only reachable through Tailscale)

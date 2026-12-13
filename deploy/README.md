@@ -94,6 +94,8 @@ GitHub: merge do main ─▶ CI ─▶ workflow Deploy ─▶ (Tailscale SSH) �
    Skript nainstaluje Docker a Tailscale, vypíše **odkaz pro přihlášení do Tailscale**
    (otevři ho a přihlas se), nastaví zálohy, nasadí aktuální `main` a na konci vypíše
    adresu, např. `https://portfolio.tail1234.ts.net`. Spustit ho znovu je bezpečné.
+   V aplikaci pak v panelu *Import* přidej účty (*+ Add account*: T212, XTB – každý
+   měnový účet XTB zvlášť) a nahraj exporty.
 4. Až to funguje přes Tailscale, **zavři veřejné SSH**: *Networking → Virtual cloud
    networks → tvoje VCN → Security Lists → Default* → smaž ingress pravidlo
    `0.0.0.0/0` TCP 22. Dál už jen `ssh ubuntu@portfolio` přes Tailscale.
@@ -131,7 +133,8 @@ ls -lt /var/backups/portfolio-tracker/                     # zálohy
 sudo -u deploy deploy/restore.sh /var/backups/portfolio-tracker/<soubor>.db.gz
 ```
 
-Zálohu si stáhneš k sobě:
+Zálohu si stáhneš k sobě i bez SSH: v aplikaci dole *Accounts & data → Download a backup
+(.db)* (aktuální stav, `restore.sh` ho umí vrátit). Nebo ze serveru:
 `scp deploy@portfolio:/var/backups/portfolio-tracker/<soubor>.db.gz .`
 
 Nastavení serveru je v `/opt/portfolio-tracker/deploy/.env` (není v gitu). Soubory
