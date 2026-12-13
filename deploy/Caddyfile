@@ -4,6 +4,18 @@
 :80 {
 	encode gzip
 
+	# CSV exports from brokers are small; this only stops a runaway upload from filling memory
+	request_body {
+		max_size 50MB
+	}
+
+	header {
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy same-origin
+		-Server
+	}
+
 	handle_path /api/* {
 		reverse_proxy backend:8000
 	}

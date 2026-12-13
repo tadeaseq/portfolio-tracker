@@ -9,6 +9,7 @@ name: Deploy
 #   secret   TS_OAUTH_CLIENT_ID   Tailscale trust credential: client ID
 #   secret   TS_AUDIENCE          ... audience (workload identity federation, recommended)
 #     or     TS_OAUTH_SECRET      ... client secret (OAuth client), instead of TS_AUDIENCE
+#                                 (the action uses the audience when both are set)
 # Without DEPLOY_HOST the job is skipped, so forks and an unconfigured repo stay green.
 
 on:
@@ -41,28 +42,19 @@ jobs:
       # (the server refuses anything that is not on main)
       SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
       DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
-      USE_FEDERATED_IDENTITY: ${{ secrets.TS_AUDIENCE != '' }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           ref: ${{ env.SHA }}
           persist-credentials: false
 
-      - name: Join the tailnet (workload identity federation)
-        if: env.USE_FEDERATED_IDENTITY == 'true'
+      # An ephemeral node, removed from the tailnet when the job ends.
+      - name: Join the tailnet as tag:ci
         uses: tailscale/github-action@v4
         with:
           oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           audience: ${{ secrets.TS_AUDIENCE }}
-          tags: tag:ci
-          ping: ${{ vars.DEPLOY_HOST }}
-
-      - name: Join the tailnet (OAuth client)
-        if: env.USE_FEDERATED_IDENTITY != 'true'
-        uses: tailscale/github-action@v4
-        with:
-          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
           tags: tag:ci
           ping: ${{ vars.DEPLOY_HOST }}

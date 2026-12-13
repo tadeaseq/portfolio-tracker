@@ -6,7 +6,7 @@
 //   http://backend:8000.
 // Local development needs neither: both default to http://localhost:8000.
 const LOCAL_BACKEND = "http://localhost:8000";
-const API_BASE_URL =
+export const API_BASE_URL =
   typeof window === "undefined"
     ? process.env.API_INTERNAL_URL || process.env.NEXT_PUBLIC_API_URL || LOCAL_BACKEND
     : process.env.NEXT_PUBLIC_API_URL || LOCAL_BACKEND;

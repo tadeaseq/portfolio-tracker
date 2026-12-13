@@ -25,15 +25,31 @@ fail() { echo "ERROR: $*" >&2; exit 1; }
 
 compose() { docker compose -f "$APP_DIR/deploy/compose.yml" "$@"; }
 
-# Waits until the app answers through the proxy, i.e. the same way the browser reaches it.
+# Waits until the app answers through the proxy, i.e. the same way the browser reaches it:
+# the backend (/api/health), the frontend and its own way to the backend (/healthz) and
+# the dashboard page itself.
 http_ok() { curl -fs -o /dev/null --max-time 10 "http://127.0.0.1:${HTTP_PORT:-8080}$1"; }
 check_health() {
   local _
   for _ in $(seq 1 30); do
-    if http_ok /api/health && http_ok /; then return 0; fi
+    if http_ok /api/health && http_ok /healthz && http_ok /; then return 0; fi
     sleep 2
   done
+  echo "the app does not answer on http://127.0.0.1:${HTTP_PORT:-8080} (/api/health, /healthz, /)" >&2
   return 1
+}
+
+# A full disk breaks the build halfway or, worse, the database. Stop early.
+check_disk() {
+  local root avail_mb
+  root="$(docker info --format '{{.DockerRootDir}}' 2>/dev/null || echo /var/lib/docker)"
+  avail_mb="$(df -Pm "$root" 2>/dev/null | awk 'NR == 2 {print $4}')"
+  [ -n "$avail_mb" ] || return 0
+  if [ "$avail_mb" -lt 1024 ]; then
+    fail "only ${avail_mb} MB free for Docker ($root) - free some space first, e.g. 'docker system prune'"
+  elif [ "$avail_mb" -lt 3072 ]; then
+    echo "WARNING: only ${avail_mb} MB free for Docker ($root)" >&2
+  fi
 }
 
 load_settings() {
@@ -49,11 +65,21 @@ load_settings() {
     || fail "DATA_DIR $DATA_DIR must be owned by uid 10001 (the app's user in the container)"
 }
 
-# Builds and starts the version that is checked out right now.
-start_stack() {
-  compose build --pull \
-    && compose pull --quiet --ignore-buildable \
-    && compose up -d --remove-orphans --wait --wait-timeout "${WAIT_TIMEOUT:-300}" \
+# Builds the version that is checked out right now. A deploy also refreshes the base images
+# (security updates of Python/Node/Caddy); a rollback uses what is already here, so it
+# works even when Docker Hub is unreachable.
+build_images() {
+  if [ "${1:-}" = "--pull" ]; then
+    compose build --pull && compose pull --quiet --ignore-buildable
+  else
+    compose build
+  fi
+}
+
+# Starts what build_images built and checks it. Until this runs, the old containers keep
+# serving: a failed build changes nothing that is running.
+start_containers() {
+  compose up -d --remove-orphans --wait --wait-timeout "${WAIT_TIMEOUT:-300}" \
     && compose exec -T backend python -m app.dev_seed >/dev/null \
     && check_health
 }
@@ -104,14 +130,30 @@ main() {
     fail "tracked files in $APP_DIR were changed by hand (see above); undo it with 'git checkout -- .'"
   fi
 
+  check_disk
+
   echo "Deploying ${sha:0:12}${prev:+ (currently ${prev:0:12})}: $(git log -1 --format=%s "$sha")"
+  local orig_head
+  orig_head="$(git rev-parse HEAD)"
   git checkout --quiet --detach "$sha"
 
   log "Backing up the database"
-  deploy/backup.sh "pre-deploy-${sha:0:12}"
+  if ! deploy/backup.sh "pre-deploy-${sha:0:12}"; then
+    git checkout --quiet --detach "$orig_head"
+    fail "backup failed - nothing was deployed, the running version is unchanged"
+  fi
 
-  log "Building and starting"
-  if start_stack; then
+  log "Building"
+  if ! build_images --pull; then
+    # Nothing running was touched. Rebuild the old images (from cache) all the same, so
+    # the image tags match the running containers again for later `docker compose up`s.
+    git checkout --quiet --detach "$orig_head"
+    build_images >/dev/null 2>&1 || echo "WARNING: could not rebuild the old images" >&2
+    fail "build of ${sha:0:12} failed - nothing was deployed, the running version is unchanged"
+  fi
+
+  log "Starting"
+  if start_containers; then
     echo "$sha" > .deployed-sha
     docker image prune -f >/dev/null || true
     log "Deployed ${sha:0:12}"
@@ -125,7 +167,7 @@ main() {
   fi
   log "Deploy of ${sha:0:12} FAILED - going back to ${prev:0:12}"
   git checkout --quiet --detach "$prev"
-  if start_stack; then
+  if build_images && start_containers; then
     echo "Rolled back: ${prev:0:12} is running again." >&2
   else
     show_failure

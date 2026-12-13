@@ -19,6 +19,8 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --no-dev --no-install-project
 
 COPY app ./app
+# the app's own bytecode too - at runtime /app is read-only for the app user
+RUN python -m compileall -q app
 
 # Unprivileged user with a fixed uid/gid: the host's data directory is owned by 10001
 # (deploy/setup-server.sh creates it that way).
@@ -32,7 +34,8 @@ ENV PATH="/app/.venv/bin:$PATH" \
 VOLUME /data
 EXPOSE 8000
 
-HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=5 \
+# --start-interval: checked every 2 s while starting, so a deploy does not wait a full interval
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --start-interval=2s --retries=3 \
     CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4)"]
 
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

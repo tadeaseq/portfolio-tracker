@@ -6,10 +6,19 @@
 #                                                        └─ /*     -> frontend:3000 (Next.js)
 name: portfolio-tracker
 
+# Docker keeps container logs forever by default - on a small server that fills the
+# disk over the months. 3 x 10 MB per container is plenty for `docker compose logs`.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
 services:
   backend:
     build: ../backend
     restart: unless-stopped
+    logging: *logging
     # --root-path: the API is served under /api (the proxy strips it), so /api/docs works
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--root-path", "/api"]
     environment:
@@ -24,9 +33,12 @@ services:
       args:
         NEXT_PUBLIC_API_URL: /api
     restart: unless-stopped
+    logging: *logging
     environment:
       # pages rendered on the server call the backend directly, inside the compose network
       API_INTERNAL_URL: http://backend:8000
+      # dates rendered on the server ("today" in the header) in your time zone, not UTC
+      TZ: ${TZ:-Europe/Prague}
     depends_on:
       backend:
         condition: service_healthy
@@ -34,6 +46,7 @@ services:
   proxy:
     image: caddy:2-alpine
     restart: unless-stopped
+    logging: *logging
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
     ports:

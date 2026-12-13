@@ -20,8 +20,12 @@
 # Optional settings (environment variables):
 #   TS_HOSTNAME=portfolio        machine name in the tailnet (part of the URL)
 #   TS_AUTHKEY=tskey-auth-...    log in to Tailscale without the browser link
+#   SKIP_TAILSCALE=1             install Tailscale but don't join a tailnet / publish the app
+#                                (tests; the app is then only on http://127.0.0.1:8080)
 #   DEPLOY_BRANCH=main           branch to deploy (another one only for trying things out)
 #   REPO_URL, APP_DIR, DATA_DIR, BACKUP_DIR, HTTP_PORT, DEPLOY_USER
+# On a second run, DATA_DIR, BACKUP_DIR, HTTP_PORT and DEPLOY_BRANCH come from the
+# existing deploy/.env - that file is the server's configuration.
 
 set -euo pipefail
 
@@ -66,6 +70,9 @@ apt-get install -y -q ca-certificates curl git gnupg python3 sudo >/dev/null
 log "Docker"
 if docker compose version >/dev/null 2>&1; then
   echo "already installed: $(docker --version)"
+elif command -v docker >/dev/null 2>&1; then
+  # e.g. Ubuntu's own docker.io package: Docker's packages conflict with it
+  fail "Docker is installed without the compose plugin - install it ('apt-get install docker-compose-v2' on Ubuntu) or remove that Docker ('apt-get remove docker.io') and run this again"
 else
   install -m 0755 -d /etc/apt/keyrings
   curl -fsSL "https://download.docker.com/linux/$DISTRO/gpg" -o /etc/apt/keyrings/docker.asc
@@ -115,21 +122,15 @@ fi
 usermod -aG docker "$DEPLOY_USER"   # docker access = deploys without sudo
 DEPLOY_GROUP="$(id -gn "$DEPLOY_USER")"
 
-log "Directories"
-# Data: owned by the container's user; group = deploy user's group with setgid, so the
-# database stays readable for backup.sh (which runs as the deploy user).
-install -d -o "$APP_UID" -g "$DEPLOY_GROUP" -m 2750 "$DATA_DIR"
-install -d -o "$DEPLOY_USER" -g "$DEPLOY_GROUP" -m 0750 "$BACKUP_DIR"
-install -d -o "$DEPLOY_USER" -g "$DEPLOY_GROUP" -m 0755 "$APP_DIR"
-echo "app $APP_DIR, data $DATA_DIR, backups $BACKUP_DIR"
-
 as_deploy() { sudo -u "$DEPLOY_USER" -H "$@"; }
 
 log "Repository"
+install -d -o "$DEPLOY_USER" -g "$DEPLOY_GROUP" -m 0755 "$APP_DIR"
 if [ -d "$APP_DIR/.git" ]; then
-  echo "already cloned"
+  echo "already cloned: $APP_DIR"
 else
   as_deploy git clone --quiet --branch "$DEPLOY_BRANCH" "$REPO_URL" "$APP_DIR"
+  echo "cloned to $APP_DIR"
 fi
 
 ENV_FILE="$APP_DIR/deploy/.env"
@@ -152,6 +153,18 @@ EOF
 else
   echo "keeping existing $ENV_FILE"
 fi
+# the file wins over the defaults above (a second run must not undo a change made there)
+set -a
+# shellcheck disable=SC1090
+. "$ENV_FILE"
+set +a
+
+log "Directories"
+# Data: owned by the container's user; group = deploy user's group with setgid, so the
+# database stays readable for backup.sh (which runs as the deploy user).
+install -d -o "$APP_UID" -g "$DEPLOY_GROUP" -m 2750 "$DATA_DIR"
+install -d -o "$DEPLOY_USER" -g "$DEPLOY_GROUP" -m 0750 "$BACKUP_DIR"
+echo "data $DATA_DIR, backups $BACKUP_DIR"
 
 # --- nightly backup ----------------------------------------------------------------------
 log "Nightly backup (systemd timer)"
@@ -181,22 +194,34 @@ systemctl enable --now portfolio-backup.timer >/dev/null
 systemctl list-timers portfolio-backup.timer --no-pager | head -n 2
 
 # --- Tailscale ---------------------------------------------------------------------------
-log "Joining the tailnet"
-if tailscale status >/dev/null 2>&1; then
-  echo "already connected"
-  tailscale set --ssh
+APP_URL="http://127.0.0.1:$HTTP_PORT (on this machine only)"
+TS_NAME=""
+if [ "${SKIP_TAILSCALE:-0}" = "1" ]; then
+  log "Tailscale: skipped (SKIP_TAILSCALE=1)"
 else
-  echo "Log in with the link below. Your tailnet's access policy must allow tag:server"
-  echo "(tagOwners), see deploy/README.md - otherwise this step fails."
-  up_args=(--ssh --hostname="$TS_HOSTNAME" --advertise-tags=tag:server)
-  [ -n "${TS_AUTHKEY:-}" ] && up_args+=(--auth-key="$TS_AUTHKEY")
-  tailscale up "${up_args[@]}"
+  log "Joining the tailnet"
+  if tailscale status >/dev/null 2>&1; then
+    echo "already connected"
+    tailscale set --ssh
+  else
+    echo "Log in with the link below. Your tailnet's access policy must allow tag:server"
+    echo "(tagOwners), see deploy/README.md - otherwise this step fails."
+    up_args=(--ssh --hostname="$TS_HOSTNAME" --advertise-tags=tag:server)
+    [ -n "${TS_AUTHKEY:-}" ] && up_args+=(--auth-key="$TS_AUTHKEY")
+    tailscale up "${up_args[@]}"
+  fi
+  # HTTPS on https://<machine>.<tailnet>.ts.net -> the app. Only devices in your tailnet
+  # can reach it (this is 'serve', not 'funnel'). The first time, it may print a link to
+  # enable HTTPS certificates for the tailnet.
+  tailscale serve --bg "$HTTP_PORT"
+  TS_NAME="$(tailscale status --json | python3 -c 'import json, sys; print(json.load(sys.stdin)["Self"].get("DNSName", "").rstrip("."))')"
+  if [ -n "$TS_NAME" ]; then
+    APP_URL="https://$TS_NAME"
+  else
+    TS_NAME="$(tailscale ip -4 | head -n1)"
+    APP_URL="http://$TS_NAME (MagicDNS is off in your tailnet - turn it on for HTTPS and a name)"
+  fi
 fi
-# HTTPS on https://<machine>.<tailnet>.ts.net -> the app. Only devices in your tailnet
-# can reach it (this is 'serve', not 'funnel'). The first time, it may print a link to
-# enable HTTPS certificates for the tailnet.
-tailscale serve --bg "$HTTP_PORT"
-TS_NAME="$(tailscale status --json | python3 -c 'import json, sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')"
 
 # --- first deploy ------------------------------------------------------------------------
 log "First deploy"
@@ -207,11 +232,11 @@ as_deploy env APP_DIR="$APP_DIR" "$APP_DIR/deploy/deploy.sh" "$SHA"
 cat <<EOF
 
 =====================================================================
- Portfolio Tracker is running:  https://$TS_NAME
+ Portfolio Tracker is running:  $APP_URL
  (open it on any device logged in to your Tailscale)
 
  For deploys from GitHub Actions set in the repository:
-   variable DEPLOY_HOST = $TS_NAME
+   variable DEPLOY_HOST = ${TS_NAME:-<the Tailscale name of this machine>}
  (+ the Tailscale secrets, see deploy/README.md)
 
  Backups: $BACKUP_DIR (nightly), restore: $APP_DIR/deploy/restore.sh <file>

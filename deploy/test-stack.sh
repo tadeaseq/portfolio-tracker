@@ -70,6 +70,11 @@ deploy "$V1"
 
 step "Requests through the proxy"
 curl -fsS "$BASE/api/health" | grep -q '"ok"' || fail "/api/health"
+curl -fsS "$BASE/healthz" | grep -q '"ok"' || fail "/healthz (frontend -> backend inside compose)"
+curl -fsSI "$BASE/" | grep -qi '^x-content-type-options: nosniff' || fail "security headers from the proxy"
+tz="$(docker compose -f "$WORK/app/deploy/compose.yml" exec -T frontend \
+  node -e 'console.log(Intl.DateTimeFormat().resolvedOptions().timeZone)')"
+[ "$tz" = "Europe/Prague" ] || fail "frontend time zone is '$tz'"
 curl -fsS "$BASE/api/docs" | grep -q "/api/openapi.json" || fail "/api/docs does not point to /api/openapi.json"
 curl -fsS -o /dev/null "$BASE/api/openapi.json" || fail "/api/openapi.json"
 curl -fsS "$BASE/api/portfolio/accounts" | grep -q "$ACCOUNT" || fail "seeded T212 account missing"
@@ -92,6 +97,14 @@ grep -q "Could not reach the backend" <<<"$page" && fail "frontend could not rea
 css="$(grep -o '/_next/static/[^"]*\.css' <<<"$page" | head -n1)"
 [ -n "$css" ] || fail "no stylesheet linked from the page"
 curl -fsS -o /dev/null "$BASE$css" || fail "static assets are not served"
+
+step "/healthz notices when the frontend cannot reach the backend"
+docker compose -f "$WORK/app/deploy/compose.yml" stop backend >/dev/null
+code="$(curl -s -o /dev/null -w '%{http_code}' "$BASE/healthz")"
+docker compose -f "$WORK/app/deploy/compose.yml" start backend >/dev/null
+[ "$code" = "503" ] || fail "/healthz with the backend stopped answered $code, expected 503"
+for _ in $(seq 1 30); do curl -fs -o /dev/null "$BASE/healthz" && break; sleep 2; done
+curl -fsS -o /dev/null "$BASE/healthz" || fail "/healthz after the backend came back"
 
 step "Backup"
 "$WORK/app/deploy/backup.sh" full
@@ -125,15 +138,28 @@ FEATURE="$(git -C "$WORK/origin" rev-parse HEAD)"
 git_q -C "$WORK/origin" checkout --quiet main
 if deploy "$FEATURE" 2>/dev/null; then fail "deployed a commit that is not on main"; fi
 
+step "A release that does not build changes nothing that runs"
+echo "this is not a Dockerfile instruction" >> "$WORK/origin/backend/Dockerfile"
+git_q -C "$WORK/origin" commit --quiet -am "v1.5 (does not build)"
+V15="$(git -C "$WORK/origin" rev-parse HEAD)"
+backend_before="$(docker compose -f "$WORK/app/deploy/compose.yml" ps -q backend)"
+if deploy "$V15"; then fail "a release that does not build was reported as deployed"; fi
+[ "$(cat "$WORK/app/.deployed-sha")" = "$V1" ] || fail ".deployed-sha should still be v1"
+[ "$(git -C "$WORK/app" rev-parse HEAD)" = "$V1" ] || fail "checkout should be back on v1"
+[ "$(docker compose -f "$WORK/app/deploy/compose.yml" ps -q backend)" = "$backend_before" ] \
+  || fail "the running backend container was replaced"
+[ "$(positions)" = "6" ] || fail "app not serving after a failed build"
+git_q -C "$WORK/origin" revert --quiet --no-edit HEAD >/dev/null
+
 step "A broken release (backend never healthy) is rolled back to v1"
 python3 - "$WORK/origin/deploy/compose.yml" <<'PY'
 import sys
 p = sys.argv[1]
 s = open(p).read()
-old = "    restart: unless-stopped\n    # --root-path"
+old = "  backend:\n    build: ../backend\n"
 assert s.count(old) == 1
-s = s.replace(old, '    restart: unless-stopped\n    healthcheck:\n      test: ["CMD", "false"]\n'
-                   '      interval: 2s\n      retries: 2\n      start_period: 0s\n    # --root-path')
+s = s.replace(old, old + '    healthcheck:\n      test: ["CMD", "false"]\n'
+                   '      interval: 2s\n      retries: 2\n      start_period: 0s\n      start_interval: 1s\n')
 open(p, "w").write(s)
 PY
 git_q -C "$WORK/origin" commit --quiet -am "v2 (broken)"
@@ -146,7 +172,7 @@ curl -fsS "$BASE/api/health" | grep -q '"ok"' || fail "app is not healthy after 
 ls "$WORK"/backups/portfolio-*-pre-deploy-"${V2:0:12}".db.gz >/dev/null || fail "no backup before the deploy"
 
 step "Going back to an older commit needs ALLOW_OLDER=1"
-git_q -C "$WORK/origin" revert --quiet --no-edit HEAD
+git_q -C "$WORK/origin" revert --quiet --no-edit HEAD >/dev/null
 V3="$(git -C "$WORK/origin" rev-parse HEAD)"
 deploy "$V3"
 if deploy "$V1" 2>/dev/null; then fail "deployed an older commit without ALLOW_OLDER"; fi

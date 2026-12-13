@@ -26,6 +26,10 @@ src="${1:-}"
 
 compose() { docker compose -f "$APP_DIR/deploy/compose.yml" "$@"; }
 
+# not while a deploy is running (deploy.sh holds the same lock)
+exec 9>"$APP_DIR/.deploy.lock"
+flock -n 9 || fail "a deploy is running - try again when it has finished"
+
 tmp="$(mktemp)"
 trap 'rm -f "$tmp"' EXIT
 case "$src" in

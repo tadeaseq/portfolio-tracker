@@ -22,12 +22,15 @@ GitHub: merge do main ─▶ CI ─▶ workflow Deploy ─▶ (Tailscale SSH) �
   vidět jen tvoje zařízení v Tailscale síti (tailnetu). Proto nikdy `tailscale funnel`
   ani otevírání portů.
 - **Deploy** (`deploy/deploy.sh`): záloha databáze → build → start → kontrola, že
-  aplikace odpovídá. Když nová verze nenaběhne, vrátí se sama na předchozí. Nasadí jen
-  commit, který je na `main`.
+  aplikace odpovídá (backend, frontend i spojení mezi nimi). Když nová verze nejde
+  sestavit, běžící verze se vůbec nezmění; když nenaběhne, vrátí se sama na předchozí.
+  Nasadí jen commit, který je na `main`. Logy kontejnerů se rotují (3 × 10 MB), takže
+  nezaplní disk.
 - **Zálohy** (`deploy/backup.sh`): každou noc a před každým deployem, drží se posledních
   30, volitelně kopie mimo server. Obnova: `deploy/restore.sh`.
-- Celá sestava se testuje v CI na x86 i ARM (`deploy/test-stack.sh`: deploy, nahrání CSV,
-  záloha, obnova, rozbitý release a návrat zpět).
+- Všechno se testuje v CI na x86 i ARM: `deploy/test-stack.sh` (deploy, nahrání CSV,
+  záloha, obnova, release, který nejde sestavit, rozbitý release a návrat zpět) a
+  `deploy/test-setup.sh` (celý `setup-server.sh` na čistém Ubuntu 24.04 jako na Oracle).
 
 ## 1. Tailscale (jednou, ~10 min)
 
@@ -187,4 +190,5 @@ karta.
 | `Permission denied` při SSH z Actions | v policy chybí pravidlo `ssh` pro `tag:ci` → `tag:server`, uživatel `deploy` |
 | `tracked files … were changed by hand` | na serveru `sudo -u deploy git -C /opt/portfolio-tracker checkout -- .` |
 | Deploy selhal a vrátil předchozí verzi | log je přímo v běhu Actions; na serveru `dc logs` |
+| `only … MB free for Docker` | málo místa na disku: `sudo docker system prune` (smaže nepoužívané obrazy a cache buildu) |
 | Adresa se neotevře | zařízení není přihlášené do Tailscale, nebo nejsou zapnuté HTTPS certifikáty |

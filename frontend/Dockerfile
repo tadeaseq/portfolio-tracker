@@ -28,7 +28,8 @@ COPY --from=build --chown=app:app /app/.next/static ./.next/static
 USER app
 EXPOSE 3000
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=5 \
-    CMD wget -qO /dev/null http://127.0.0.1:3000/ || exit 1
+# /healthz answers 200 only when this server can also reach the backend (app/healthz)
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --start-interval=2s --retries=3 \
+    CMD wget -qO /dev/null http://127.0.0.1:3000/healthz || exit 1
 
 CMD ["node", "server.js"]
