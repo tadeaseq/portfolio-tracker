@@ -1,21 +1,13 @@
+// Fonts come from npm packages (fontsource) and are served by the app itself: the build
+// needs no connection to Google Fonts (a failed download there used to mean silently
+// missing fonts or a failed deploy) and the browser asks no third party for them.
+// latin-ext is included, so Czech letters (č, ř, ů...) use the same font.
+import "@fontsource-variable/inter/wght.css";
+import "@fontsource-variable/source-serif-4/wght.css";
+import "@fontsource/ibm-plex-mono/400.css";
+import "@fontsource/ibm-plex-mono/500.css";
+import "@fontsource/ibm-plex-mono/600.css";
 import "./globals.css";
-import { Source_Serif_4, IBM_Plex_Mono, Inter } from "next/font/google";
-
-const serif = Source_Serif_4({
-  subsets: ["latin"],
-  weight: ["400", "600", "700"],
-  variable: "--font-serif",
-});
-const mono = IBM_Plex_Mono({
-  subsets: ["latin"],
-  weight: ["400", "500", "600"],
-  variable: "--font-mono",
-});
-const sans = Inter({
-  subsets: ["latin"],
-  weight: ["400", "500", "600"],
-  variable: "--font-sans",
-});
 
 export const metadata = {
   title: "Portfolio Tracker",
@@ -24,7 +16,7 @@ export const metadata = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className={`${serif.variable} ${mono.variable} ${sans.variable}`}>
+    <html lang="en">
       <body className="bg-paper text-ink min-h-screen font-sans">{children}</body>
     </html>
   );

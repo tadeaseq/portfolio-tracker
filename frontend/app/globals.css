@@ -3,6 +3,11 @@
 @tailwind utilities;
 
 :root {
+  /* the families of app/layout.tsx's font imports */
+  --font-sans: "Inter Variable", system-ui, sans-serif;
+  --font-serif: "Source Serif 4 Variable", Georgia, serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+
   --paper: #eeece4;
   --paper-raised: #f7f5ef;
   --ink: #1e2a32;
