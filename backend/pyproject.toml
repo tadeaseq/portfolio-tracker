@@ -11,6 +11,7 @@ dependencies = [
     "pydantic",
     "pydantic-settings",
     "python-multipart",
+    "openpyxl",  # XTB exports are XLSX
     "python-dotenv",
     "alembic",
     "tzdata",  # zoneinfo data for Europe/Prague on systems without a tz database

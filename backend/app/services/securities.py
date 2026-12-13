@@ -6,6 +6,10 @@ infer_isins
     Rows stored by the old version of the upload have no ISIN. For a T212 row
     without one, the ISIN is taken from T212 rows of the same ticker that do
     have it (the one valid at that time, if the ISIN ever changed).
+    XTB exports have no ISIN at all. An XTB symbol is the ticker plus the exchange
+    (AAPL.US, VWCE.DE); it gets the ISIN of T212 rows with the same ticker AND the
+    same price currency - so the same share held at both brokers is one security
+    (FIFO, time test), while e.g. SAP.DE (EUR) is not mistaken for the SAP ADR (USD).
 
 pair_splits
     A stock split comes as two rows of one account at the same moment:
@@ -26,13 +30,16 @@ from math import isclose
 MAX_SPLIT_GAP = timedelta(days=7)
 
 
-def infer_isins(txs: Iterable, details: dict, t212_accounts: set[str]) -> dict[str, str]:
+def infer_isins(
+    txs: Iterable, details: dict, t212_accounts: set[str], xtb_accounts: set[str] = frozenset()
+) -> dict[str, str]:
     """
     Transaction id -> ISIN for every row whose ISIN is known or can be inferred.
 
-    `txs` are Transaction rows (id, ticker, broker_account_id, executed_at),
+    `txs` are Transaction rows (id, ticker, currency, broker_account_id, executed_at),
     `details` maps transaction id -> TradeDetail (with .isin).
-    Only T212 rows are inferred: other brokers use other ticker spellings.
+    T212 rows are inferred from T212 rows of the same ticker; XTB rows from T212 rows
+    of the same ticker without the exchange suffix and the same currency.
     """
     txs = list(txs)
     known = {
@@ -47,17 +54,33 @@ def infer_isins(txs: Iterable, details: dict, t212_accounts: set[str]) -> dict[s
     for points in timeline.values():
         points.sort()
 
+    # the same per (ticker, currency), for XTB symbols
+    by_currency: dict[tuple[str, str], list[tuple]] = defaultdict(list)
+    if xtb_accounts:
+        for t in txs:
+            if t.id in known and t.broker_account_id in t212_accounts:
+                by_currency[(t.ticker, (t.currency or "").upper())].append((t.executed_at, known[t.id]))
+        for points in by_currency.values():
+            points.sort()
+
+    def at_time(points: list[tuple], when) -> str:
+        times = [p[0] for p in points]
+        i = bisect_right(times, when) - 1
+        # the ISIN valid at that time; before the first known row, the earliest one
+        return points[i][1] if i >= 0 else points[0][1]
+
     out = dict(known)
     for t in txs:
-        if t.id in out or t.broker_account_id not in t212_accounts:
+        if t.id in out:
             continue
-        points = timeline.get(t.ticker)
-        if not points:
-            continue  # nothing to go by: the ticker stays the key
-        times = [p[0] for p in points]
-        i = bisect_right(times, t.executed_at) - 1
-        # the ISIN valid at that time; before the first known row, the earliest one
-        out[t.id] = points[i][1] if i >= 0 else points[0][1]
+        if t.broker_account_id in t212_accounts:
+            points = timeline.get(t.ticker)
+        elif t.broker_account_id in xtb_accounts and "." in t.ticker:
+            points = by_currency.get((t.ticker.rsplit(".", 1)[0], (t.currency or "").upper()))
+        else:
+            points = None
+        if points:  # otherwise nothing to go by: the ticker stays the key
+            out[t.id] = at_time(points, t.executed_at)
     return out
 
 

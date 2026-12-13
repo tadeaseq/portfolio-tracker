@@ -11,8 +11,16 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from app.api.deps import DbSession
 from app.api.tax import get_fx_service
 from app.api.tax import router as tax_router
-from app.models.models import BrokerAccount, BrokerType, Position, Transaction, gen_uuid
+from app.models.models import (
+    BrokerAccount,
+    BrokerType,
+    Position,
+    Transaction,
+    User,
+    gen_uuid,
+)
 from app.models.schemas import (
+    BrokerAccountIn,
     BrokerAccountOut,
     CzkRatesOut,
     LotOut,
@@ -31,6 +39,7 @@ from app.services.t212_trades import (
     parse_t212,
     positions_from_trades,
 )
+from app.services.xtb_import import parse_xtb, resolve_currencies
 
 router = APIRouter(prefix="/portfolio", tags=["portfolio"])
 router.include_router(tax_router)
@@ -108,8 +117,9 @@ def get_lots(
     accounts = {a.id: a for a in db.query(BrokerAccount).all()}
     txs = db.query(Transaction).all()
     t212_accounts = {a.id for a in accounts.values() if a.broker_type == BrokerType.T212}
+    xtb_accounts = {a.id for a in accounts.values() if a.broker_type == BrokerType.XTB}
     details = {d.transaction_id: d for d in db.query(TradeDetail)}
-    isin_of = infer_isins(txs, details, t212_accounts)
+    isin_of = infer_isins(txs, details, t212_accounts, xtb_accounts)
 
     # same security = same ISIN (falls back to the ticker for rows without one),
     # matched across all accounts - the same way the tax report does it
@@ -161,6 +171,72 @@ def get_accounts(db: DbSession):
         BrokerAccountOut(id=a.id, broker=a.broker_type.value, display_name=a.display_name)
         for a in accounts
     ]
+
+
+@router.post("/accounts", response_model=BrokerAccountOut, status_code=201)
+def create_account(body: BrokerAccountIn, db: DbSession):
+    """
+    Add a broker account to import into - e.g. an XTB account, or a second T212 account
+    (one for your child). Each XTB currency account (CZK / EUR / USD) is its own account.
+    The app has one user so far: the account belongs to it.
+    """
+    user = db.query(User).order_by(User.created_at).first()
+    if user is None:
+        user = User(email="owner@localhost")
+        db.add(user)
+        db.flush()
+    acc = BrokerAccount(user_id=user.id, broker_type=BrokerType(body.broker), display_name=body.display_name.strip())
+    db.add(acc)
+    db.commit()
+    return BrokerAccountOut(id=acc.id, broker=acc.broker_type.value, display_name=acc.display_name)
+
+
+def _get_account(db, broker_account_id: str, broker: BrokerType) -> BrokerAccount:
+    account = db.query(BrokerAccount).filter(BrokerAccount.id == broker_account_id).first()
+    if not account:
+        raise HTTPException(status_code=404, detail="Broker account not found")
+    if account.broker_type != broker:
+        raise HTTPException(status_code=400, detail=f"This broker account is not a {broker.value} account")
+    return account
+
+
+def _store_unsupported(db, broker_account_id: str, rows: list[UnsupportedRow]) -> None:
+    """Keep rows the app can't account for (once each), for the warnings in the tax report."""
+    stored = {
+        _unsupported_key(u)
+        for u in db.query(UnsupportedRowModel).filter(UnsupportedRowModel.broker_account_id == broker_account_id)
+    }
+    for u in rows:
+        if _unsupported_key(u) not in stored:
+            stored.add(_unsupported_key(u))
+            db.add(UnsupportedRowModel(
+                broker_account_id=broker_account_id, external_id=u.external_id or None, action=u.action,
+                ticker=u.ticker or None, isin=u.isin or None, executed_at=u.executed_at, quantity=u.quantity,
+            ))
+
+
+def _unsupported_report(rows: list[UnsupportedRow]) -> list[dict]:
+    return [
+        {
+            "action": u.action,
+            "ticker": u.ticker,
+            "date": u.executed_at.date().isoformat() if u.executed_at else None,
+            "quantity": u.quantity,
+        }
+        for u in rows
+    ]
+
+
+def _recompute_positions(db, broker_account_id: str) -> int:
+    """Positions of an account from its full trade history. Returns how many are open."""
+    db.flush()  # the session has autoflush off, so push the new rows first
+    all_txs = db.query(Transaction).filter(Transaction.broker_account_id == broker_account_id).all()
+    computed = positions_from_trades(all_txs)
+    db.query(Position).filter(Position.broker_account_id == broker_account_id).delete()
+    for ticker, pos in computed.items():
+        db.add(Position(broker_account_id=broker_account_id, ticker=ticker, quantity=pos["quantity"],
+                        avg_buy_price=pos["avg_price"], currency=pos["currency"]))
+    return len(computed)
 
 
 def _tx_key(tx) -> tuple:
@@ -222,15 +298,7 @@ def upload_t212_csv(
 
 
 def _import_t212(broker_account_id: str, file: list[UploadFile], db) -> dict:
-    account = (
-        db.query(BrokerAccount).filter(BrokerAccount.id == broker_account_id).first()
-    )
-    if not account:
-        raise HTTPException(status_code=404, detail="Broker account not found")
-    if account.broker_type != BrokerType.T212:
-        raise HTTPException(
-            status_code=400, detail="This broker account is not a T212 account"
-        )
+    _get_account(db, broker_account_id, BrokerType.T212)
 
     # 1) parse everything up front
     parsed: list[tuple[str, list[ParsedTrade], list[UnsupportedRow]]] = []
@@ -298,18 +366,8 @@ def _import_t212(broker_account_id: str, file: list[UploadFile], db) -> dict:
     reports = []
     total_added = 0
     total_dupes = 0
-    stored_unsupported = {
-        _unsupported_key(u)
-        for u in db.query(UnsupportedRowModel).filter(UnsupportedRowModel.broker_account_id == broker_account_id)
-    }
     for name, trades, unsupported in parsed:
-        for u in unsupported:
-            if _unsupported_key(u) not in stored_unsupported:
-                stored_unsupported.add(_unsupported_key(u))
-                db.add(UnsupportedRowModel(
-                    broker_account_id=broker_account_id, external_id=u.external_id or None, action=u.action,
-                    ticker=u.ticker or None, isin=u.isin or None, executed_at=u.executed_at, quantity=u.quantity,
-                ))
+        _store_unsupported(db, broker_account_id, unsupported)
         added = 0
         # content-keyed trades (no ID): how many copies are still missing
         wanted = Counter(_tx_key(t) for t in trades if not t.external_id)
@@ -366,42 +424,159 @@ def _import_t212(broker_account_id: str, file: list[UploadFile], db) -> dict:
                 "transactions": len(trades),
                 "added": added,
                 "duplicates": dupes,
-                "unsupported": [
-                    {
-                        "action": u.action,
-                        "ticker": u.ticker,
-                        "date": u.executed_at.date().isoformat() if u.executed_at else None,
-                        "quantity": u.quantity,
-                    }
-                    for u in unsupported
-                ],
+                "unsupported": _unsupported_report(unsupported),
             }
         )
 
     # 3) recompute positions from the account's full history
-    db.flush()  # the session has autoflush off, so push the new rows first
-    all_txs = (
-        db.query(Transaction).filter(Transaction.broker_account_id == broker_account_id).all()
-    )
-    computed = positions_from_trades(all_txs)
-
-    db.query(Position).filter(Position.broker_account_id == broker_account_id).delete()
-    for ticker, pos in computed.items():
-        db.add(
-            Position(
-                broker_account_id=broker_account_id,
-                ticker=ticker,
-                quantity=pos["quantity"],
-                avg_buy_price=pos["avg_price"],
-                currency=pos["currency"],
-            )
-        )
-
+    open_positions = _recompute_positions(db, broker_account_id)
     db.commit()
 
     return {
         "imported_transactions": total_added,
         "duplicates_skipped": total_dupes,
-        "positions": len(computed),
+        "positions": open_positions,
+        "files": reports,
+    }
+
+
+@router.post("/upload/xtb")
+def upload_xtb(
+    broker_account_id: str,
+    file: Annotated[list[UploadFile], File(description="XTB 'Cash operations' exports (CSV or XLSX)")],
+    db: DbSession,
+    fx: Annotated[FxService, Depends(get_fx_service)],
+    currency: Annotated[
+        str | None,
+        Query(description="Currency of the XTB account (CZK, EUR, USD...); needed when the file does not say it"),
+    ] = None,
+):
+    """
+    Upload one or more XTB exports: xStation 5 -> Account history -> Cash operations ->
+    Export (CSV or XLSX). XTB has no API any more (switched off on 14 March 2025).
+
+    - Stock/ETF purchases and sales are read from the comments ("OPEN BUY 2 @ 168.84"),
+      in any platform language. Overlapping exports are safe: a trade is recognised by
+      XTB's ID.
+    - Amount is in the account's currency; with the price it gives XTB's own conversion,
+      stored like T212's exchange rate (the tax report's "broker rate").
+    - The price currency comes from the symbol (AAPL.US -> USD, SPYL.DE -> EUR) or, when
+      that is ambiguous (London), from comparing XTB's conversion with CNB rates. A
+      symbol whose currency can't be determined is not imported and is reported.
+    - One XTB account has one currency: files of a EUR and a USD account go to two
+      accounts in the app.
+    """
+    with _import_lock:
+        return _import_xtb(broker_account_id, file, db, fx, currency)
+
+
+def _import_xtb(broker_account_id: str, file: list[UploadFile], db, fx: FxService, currency: str | None) -> dict:
+    _get_account(db, broker_account_id, BrokerType.XTB)
+    chosen = currency.strip().upper() if currency else None
+    if chosen is not None and not re.fullmatch(r"[A-Z]{3}", chosen):
+        raise HTTPException(status_code=422, detail="currency: a three-letter code like CZK, EUR or USD")
+
+    # 1) parse everything up front - a bad file imports nothing
+    parsed = []
+    for upload in file:
+        name = upload.filename or "xtb-export"
+        try:
+            parsed.append((name, parse_xtb(upload.file.read(), name)))
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=f"{name}: {e}")
+
+    # 2) the account currency: from the files (XLSX header), the form, and earlier imports
+    stated = {x.currency for _, x in parsed if x.currency}
+    if len(stated) > 1:
+        raise HTTPException(status_code=422, detail=(
+            f"These files come from XTB accounts in different currencies ({', '.join(sorted(stated))}). "
+            "Each currency is its own XTB account - upload them to separate accounts."))
+    file_ccy = next(iter(stated), None)
+    if file_ccy and chosen and file_ccy != chosen:
+        raise HTTPException(status_code=422, detail=(
+            f"The export says the account is in {file_ccy}, but {chosen} was chosen."))
+    account_ccy = file_ccy or chosen
+    if account_ccy is None:
+        raise HTTPException(status_code=422, detail=(
+            "Which currency is this XTB account in (CZK, EUR, USD)? The export does not say - "
+            "choose it next to the upload button."))
+    earlier = {
+        f.settlement_currency
+        for f in db.query(TradeFx)
+        .join(Transaction, Transaction.id == TradeFx.transaction_id)
+        .filter(Transaction.broker_account_id == broker_account_id)
+    }
+    if earlier and earlier != {account_ccy}:
+        raise HTTPException(status_code=422, detail=(
+            f"This account already has trades from an XTB account in {', '.join(sorted(earlier))}, "
+            f"not {account_ccy}. Is it the right account?"))
+
+    # 3) price currencies
+    all_trades = [t for _, x in parsed for t in x.trades]
+    price_ccy, unresolved = resolve_currencies(all_trades, account_ccy, fx)
+
+    # 4) store what is new
+    known = {
+        (d.external_id, t.side)
+        for d, t in db.query(TradeDetail, Transaction)
+        .join(Transaction, Transaction.id == TradeDetail.transaction_id)
+        .filter(Transaction.broker_account_id == broker_account_id)
+        if d.external_id
+    }
+    reports = []
+    total_added = total_dupes = 0
+    for name, x in parsed:
+        unsupported = list(x.unsupported)
+        added = dupes = 0
+        missing_ccy: dict[str, int] = {}
+        for t in x.trades:
+            if t.symbol not in price_ccy:
+                missing_ccy[t.symbol] = missing_ccy.get(t.symbol, 0) + 1
+                continue
+            key = (t.external_id, t.side)
+            if key in known:
+                dupes += 1
+                continue
+            known.add(key)
+            ccy = price_ccy[t.symbol]
+            row = Transaction(
+                id=gen_uuid(), broker_account_id=broker_account_id, ticker=t.symbol, side=t.side,
+                quantity=t.quantity, price=t.price, currency=ccy, executed_at=t.executed_at,
+                fee=sum(a for _, a in t.fees) if ccy == account_ccy else 0.0,
+            )
+            db.add(row)
+            db.add(TradeDetail(transaction_id=row.id, external_id=t.external_id, isin=None))
+            if t.amount > 0:
+                # XTB's conversion: price-currency units per 1 unit of the account currency
+                db.add(TradeFx(transaction_id=row.id, exchange_rate=t.quantity * t.price / t.amount,
+                               settlement_currency=account_ccy))
+            for kind, amount in t.fees:
+                db.add(TransactionFee(transaction_id=row.id, kind=kind, amount=amount, currency=account_ccy))
+            added += 1
+        for symbol, n in sorted(missing_ccy.items()):
+            first = next(t for t in x.trades if t.symbol == symbol)
+            unsupported.append(UnsupportedRow(
+                action=f"Unknown price currency ({n} trade{'s' if n > 1 else ''} not imported)",
+                ticker=symbol, isin="", executed_at=first.executed_at, quantity=None, external_id="",
+            ))
+        _store_unsupported(db, broker_account_id, unsupported)
+        total_added += added
+        total_dupes += dupes
+        reports.append({
+            "filename": name,
+            "transactions": len(x.trades),
+            "added": added,
+            "duplicates": dupes,
+            "unsupported": _unsupported_report(unsupported),
+        })
+
+    open_positions = _recompute_positions(db, broker_account_id)
+    db.commit()
+    return {
+        "imported_transactions": total_added,
+        "duplicates_skipped": total_dupes,
+        "positions": open_positions,
+        "currency": account_ccy,
+        "unresolved_symbols": unresolved,
         "files": reports,
     }
