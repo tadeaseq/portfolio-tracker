@@ -44,8 +44,13 @@ jobs:
           tags: tag:ci
           ping: ${{ vars.DEPLOY_HOST }}
 
+      # pipefail: without it the step's result is tee's, which always succeeds - a problem found
+      # by check.sh would leave the run green and no e-mail would be sent
       - name: Check
         run: |
+          set -o pipefail
+          status=0
           ssh -o StrictHostKeyChecking=accept-new -o ConnectTimeout=30 \
-            "deploy@$DEPLOY_HOST" 'bash -s' < deploy/check.sh | tee check.txt
+            "deploy@$DEPLOY_HOST" 'bash -s' < deploy/check.sh 2>&1 | tee check.txt || status=$?
           { echo '```'; cat check.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
