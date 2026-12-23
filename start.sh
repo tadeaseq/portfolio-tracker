@@ -3,7 +3,7 @@
 # Spins up the whole Portfolio Tracker stack locally:
 #   1. Backend (FastAPI via `uv`) with its database: one SQLite file,
 #      backend/data/portfolio.db - no database server, no Docker
-#   2. A test user + T212 broker account (seeded once, skipped if already there)
+#   2. A test user + T212 broker account (only in a new, empty database)
 #   3. Frontend (Next.js via npm)
 #
 # Usage:
@@ -133,7 +133,7 @@ done
 curl -sf http://localhost:8000/health >/dev/null 2>&1 || { echo ""; tail -n 30 "$BACKEND_LOG"; fail "Backend not healthy after 90s (log: ${BACKEND_LOG})"; }
 echo " ready."
 
-echo "Seeding test user + T212 broker account (safe to re-run)..."
+echo "Seeding test user + T212 broker account (only on the first start)..."
 "$UV_BIN" --directory "$BACKEND_DIR" run python -m app.dev_seed
 
 echo "== 3/3 Frontend =="

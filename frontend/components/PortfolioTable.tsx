@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from "react";
 import type { CzkRates, Position } from "@/lib/api";
-import { toCzk } from "@/lib/api";
+import { fmtShares, toCzk } from "@/lib/api";
 
 type SortKey = "ticker" | "broker" | "quantity" | "avg_buy_price" | "currency" | "cost";
 
@@ -87,7 +87,7 @@ export default function PortfolioTable({ positions, fx }: { positions: Position[
                     {p.broker}
                   </span>
                 </td>
-                <td className="py-2.5 px-3 border-b border-line font-mono text-right">{p.quantity}</td>
+                <td className="py-2.5 px-3 border-b border-line font-mono text-right">{fmtShares(p.quantity)}</td>
                 <td className="py-2.5 px-3 border-b border-line font-mono text-right">{p.avg_buy_price.toFixed(2)}</td>
                 <td className="py-2.5 px-3 border-b border-line font-mono text-right">{p.currency}</td>
                 <td

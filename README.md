@@ -56,8 +56,8 @@ Tests (`uv run pytest`) use a throw-away SQLite file; set
 
 ### Testing the T212 CSV upload without a frontend
 
-1. Insert a `User` and a `BrokerAccount` (broker_type=T212) manually via
-   the `/docs` UI or a DB client, note the broker_account_id.
+1. `POST /portfolio/accounts` with `{"broker": "T212", "display_name": "test"}`
+   (in the `/docs` UI), note the `id` it returns.
 2. `POST /portfolio/upload/t212?broker_account_id=<id>` with your T212
    CSV export as the `file` field.
 3. `GET /portfolio` to see the aggregated positions.
@@ -81,10 +81,11 @@ the Next.js server calls `http://backend:8000`).
 Included:
 - T212 CSV import: several files at once, duplicates skipped, fees and the
   broker's exchange rate kept, rows the app can't account for reported
-- XTB import of the xStation export (Account history → Cash operations, XLSX
-  or CSV, any platform language): trades from the comments, XTB's conversion
-  kept as the broker rate, price currency from the exchange suffix or CNB
-  rates; the same share at XTB and T212 counts as one security
+- XTB import of the xStation export (the Cash Operations sheet of the XLSX
+  report, old and 2026 layout, or a CSV; any platform language): trades from
+  the comments, XTB's conversion kept as the broker rate, price currency from
+  the exchange suffix or CNB rates; the same share at XTB and T212 counts as
+  one security
 - Broker accounts in the UI: add (each XTB currency account is one), rename,
   clear the imported trades, delete; last import per account; download of the
   whole database as a backup

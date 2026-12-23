@@ -6,17 +6,18 @@ import {
   clearBrokerAccount,
   getBrokerAccounts,
   renameBrokerAccount,
+  utcDate,
   type BrokerAccount,
 } from "@/lib/api";
 
 type Action = { id: string; kind: "rename" | "clear" | "delete" };
 
 const dateFmt = (iso: string | null) =>
-  iso ? new Date(iso.endsWith("Z") ? iso : `${iso}Z`).toLocaleDateString("cs-CZ", { day: "numeric", month: "numeric", year: "numeric" }) : "—";
+  iso ? utcDate(iso).toLocaleDateString("cs-CZ", { day: "numeric", month: "numeric", year: "numeric" }) : "—";
 
 function ago(iso: string | null): string {
   if (!iso) return "never";
-  const days = Math.floor((Date.now() - new Date(iso.endsWith("Z") ? iso : `${iso}Z`).getTime()) / 86400000);
+  const days = Math.floor((Date.now() - utcDate(iso).getTime()) / 86400000);
   return days <= 0 ? "today" : days === 1 ? "yesterday" : `${days} days ago`;
 }
 

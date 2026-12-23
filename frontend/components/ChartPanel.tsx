@@ -2,7 +2,7 @@
 
 import { useMemo, useRef, useState } from "react";
 import type { CzkRates, Position, Transaction } from "@/lib/api";
-import { toCzk } from "@/lib/api";
+import { fmtShares, toCzk, utcDate } from "@/lib/api";
 import { relHistory, currentPriceOf, dateLabelAt, dayIndexOf } from "@/lib/mockHistory";
 
 const MIN_WINDOW_DAYS = 90;
@@ -46,7 +46,7 @@ export default function ChartPanel({ positions, transactions, fx }: ChartPanelPr
     const today = new Date();
     let maxAge = 0;
     for (const tx of buyEvents) {
-      const age = Math.round((today.getTime() - new Date(tx.executed_at).getTime()) / 86400000);
+      const age = Math.round((today.getTime() - utcDate(tx.executed_at).getTime()) / 86400000);
       if (age > maxAge) maxAge = age;
     }
     return Math.min(MAX_WINDOW_DAYS, Math.max(MIN_WINDOW_DAYS, maxAge + 5));
@@ -119,13 +119,13 @@ export default function ChartPanel({ positions, transactions, fx }: ChartPanelPr
   const markers = showEvents
     ? buyEvents
         .map((tx) => {
-          const idx = dayIndexOf(new Date(tx.executed_at), days);
+          const idx = dayIndexOf(utcDate(tx.executed_at), days);
           if (idx === null) return null;
           return {
             idx,
             x: x(idx),
             ticker: tx.ticker,
-            dateLabel: new Date(tx.executed_at).toLocaleDateString("cs-CZ", { day: "numeric", month: "short", year: "numeric" }),
+            dateLabel: utcDate(tx.executed_at).toLocaleDateString("cs-CZ", { day: "numeric", month: "short", year: "numeric" }),
             quantity: tx.quantity,
             price: tx.price,
             currency: tx.currency,
@@ -276,7 +276,7 @@ export default function ChartPanel({ positions, transactions, fx }: ChartPanelPr
             className="absolute -translate-x-1/2 -translate-y-[130%] bg-ink text-paper font-mono text-[0.72rem] px-2 py-1 rounded-sm pointer-events-none whitespace-nowrap"
             style={{ left: `${(hoverMarker.x / w) * 100}%`, top: `${(hoverMarker.y / h) * 100}%` }}
           >
-            {hoverMarker.ticker} · {hoverMarker.dateLabel} · {hoverMarker.quantity} ks @{" "}
+            {hoverMarker.ticker} · {hoverMarker.dateLabel} · {fmtShares(hoverMarker.quantity)} ks @{" "}
             {hoverMarker.price.toFixed(2)} {hoverMarker.currency}
           </div>
         )}

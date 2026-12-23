@@ -44,13 +44,17 @@ class LotOut(BaseModel):
     quantity: float
     buy_price: float
     currency: str
-    bought_at: datetime
+    bought_at: datetime  # UTC
+    bought_on: date  # the Czech calendar day, which the time test counts from
+    held_days: int
+    tax_free_from: date  # first day a sale passes the time test
+    days_left: int  # until tax_free_from; 0 = passed
 
 
 class CzkRatesOut(BaseModel):
     """CNB rates for converting amounts to CZK (see GET /portfolio/fx/czk)."""
 
-    date: date
+    date: date  # the day the rates are from: today, or the last business day before it
     rates: dict[str, float]  # CZK per 1 unit
     missing: list[str]  # codes the CNB has no rate for
 

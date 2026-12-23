@@ -4,7 +4,11 @@ import shutil
 import sqlite3
 import tempfile
 import threading
+import uuid
 from collections import Counter
+from contextlib import closing
+from datetime import UTC, date, datetime
+from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
@@ -47,7 +51,12 @@ from app.services.t212_trades import (
     parse_t212,
     positions_from_trades,
 )
-from app.services.xtb_import import parse_xtb, resolve_currencies
+from app.services.tax_report import PRAGUE, first_exempt_day, local_date
+from app.services.xtb_import import (
+    check_account_currency,
+    parse_xtb,
+    resolve_currencies,
+)
 
 router = APIRouter(prefix="/portfolio", tags=["portfolio"])
 router.include_router(tax_router)
@@ -106,12 +115,19 @@ def get_transactions(db: DbSession):
     ]
 
 
+def today_in_prague() -> date:
+    return datetime.now(UTC).astimezone(PRAGUE).date()
+
+
 @router.get("/lots", response_model=list[LotOut])
 def get_lots(
     db: DbSession,
     method: Annotated[
         LotMethod, Query(description="Which shares count as sold first")
     ] = LotMethod.FIFO,
+    time_test_years: Annotated[
+        float, Query(ge=0, le=50, description="Holding period after which a sale is tax-free")
+    ] = 3.0,
 ):
     """
     Still-open purchase lots, broken out by original buy date, computed by
@@ -120,8 +136,10 @@ def get_lots(
 
     This powers the holding-period table: knowing WHEN each remaining
     share was bought (not just the weighted average) is what a time-based
-    tax exemption test needs.
+    tax exemption test needs. `tax_free_from` is computed by the same function
+    as the tax report's time test, on Czech calendar days.
     """
+    today = today_in_prague()
     accounts = {a.id: a for a in db.query(BrokerAccount).all()}
     txs = db.query(Transaction).all()
     t212_accounts = {a.id for a in accounts.values() if a.broker_type == BrokerType.T212}
@@ -137,6 +155,8 @@ def get_lots(
     out: list[LotOut] = []
     for lot in compute_open_lots(txs, method, key=security):
         account = accounts.get(lot.account_id)
+        bought_on = local_date(lot.bought_at)
+        tax_free_from = first_exempt_day(bought_on, time_test_years)
         out.append(
             LotOut(
                 ticker=lot.ticker,
@@ -145,6 +165,10 @@ def get_lots(
                 buy_price=lot.price,
                 currency=lot.currency,
                 bought_at=lot.bought_at,
+                bought_on=bought_on,
+                held_days=(today - bought_on).days,
+                tax_free_from=tax_free_from,
+                days_left=max(0, (tax_free_from - today).days),
             )
         )
     return out
@@ -168,7 +192,7 @@ def czk_rates(
         rates, missing = fx.rates_on(codes, fx.today)
     except FxUnavailable as e:
         raise HTTPException(status_code=503, detail=str(e))
-    return CzkRatesOut(date=fx.today, rates=rates, missing=missing)
+    return CzkRatesOut(date=fx.newest_day(fx.today), rates=rates, missing=missing)
 
 
 def _account_out(db, a: BrokerAccount) -> BrokerAccountOut:
@@ -193,7 +217,11 @@ def get_accounts(db: DbSession):
 
 
 def _account_or_404(db, account_id: str) -> BrokerAccount:
-    account = db.get(BrokerAccount, account_id)
+    try:
+        # Postgres refuses to compare a UUID column with anything else (an error, not "no row")
+        account = db.get(BrokerAccount, str(uuid.UUID(account_id)))
+    except ValueError:
+        account = None
     if account is None:
         raise HTTPException(status_code=404, detail="Broker account not found")
     return account
@@ -208,15 +236,13 @@ def rename_account(account_id: str, body: BrokerAccountUpdate, db: DbSession):
 
 
 def _clear_account(db, account_id: str) -> int:
-    """Remove everything imported into an account. Returns how many trades went."""
-    with _import_lock:  # not in the middle of an import into it
-        # fee details, FX and trade IDs go with their transaction (ON DELETE CASCADE)
-        n = db.query(Transaction).filter(Transaction.broker_account_id == account_id).delete(synchronize_session=False)
-        db.query(Position).filter(Position.broker_account_id == account_id).delete(synchronize_session=False)
-        db.query(UnsupportedRowModel).filter(UnsupportedRowModel.broker_account_id == account_id).delete(
-            synchronize_session=False
-        )
-        db.query(ImportRecord).filter(ImportRecord.broker_account_id == account_id).delete(synchronize_session=False)
+    """Remove everything imported into an account. Returns how many trades went.
+    Call it with _import_lock held until the commit: an import starting before it would still
+    see the old trades and skip its own as duplicates of them."""
+    # fee details, FX and trade IDs go with their transaction (ON DELETE CASCADE)
+    n = db.query(Transaction).filter(Transaction.broker_account_id == account_id).delete(synchronize_session=False)
+    for model in (Position, UnsupportedRowModel, ImportRecord):
+        db.query(model).filter(model.broker_account_id == account_id).delete(synchronize_session=False)
     return n
 
 
@@ -228,19 +254,21 @@ def clear_account(account_id: str, db: DbSession):
     afterwards. (deploy/backup.sh keeps nightly copies of the database, and GET
     /portfolio/backup downloads one, if you want to be able to go back.)
     """
-    _account_or_404(db, account_id)
-    removed = _clear_account(db, account_id)
-    db.commit()
+    with _import_lock:
+        account = _account_or_404(db, account_id)
+        removed = _clear_account(db, account.id)
+        db.commit()
     return {"removed_transactions": removed}
 
 
 @router.delete("/accounts/{account_id}")
 def delete_account(account_id: str, db: DbSession):
     """Delete an account with everything imported into it."""
-    account = _account_or_404(db, account_id)
-    removed = _clear_account(db, account_id)
-    db.delete(account)
-    db.commit()
+    with _import_lock:
+        account = _account_or_404(db, account_id)
+        removed = _clear_account(db, account.id)
+        db.delete(account)
+        db.commit()
     return {"removed_transactions": removed}
 
 
@@ -256,12 +284,10 @@ def download_backup():
     fd, path = tempfile.mkstemp(prefix="portfolio-backup-", suffix=".db")
     os.close(fd)
     try:
-        src = sqlite3.connect(f"file:{url.database}?mode=ro", uri=True, timeout=30)
-        dst = sqlite3.connect(path)
-        with dst:
+        # as_uri() escapes characters that mean something in a URI (%, #, ?)
+        source = Path(url.database).resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(source, uri=True, timeout=30)) as src, closing(sqlite3.connect(path)) as dst:
             src.backup(dst)
-        dst.close()
-        src.close()
     except Exception:
         os.unlink(path)
         raise
@@ -289,9 +315,7 @@ def create_account(body: BrokerAccountIn, db: DbSession):
 
 
 def _get_account(db, broker_account_id: str, broker: BrokerType) -> BrokerAccount:
-    account = db.query(BrokerAccount).filter(BrokerAccount.id == broker_account_id).first()
-    if not account:
-        raise HTTPException(status_code=404, detail="Broker account not found")
+    account = _account_or_404(db, broker_account_id)
     if account.broker_type != broker:
         raise HTTPException(status_code=400, detail=f"This broker account is not a {broker.value} account")
     return account
@@ -404,7 +428,7 @@ def upload_t212_csv(
 
 
 def _import_t212(broker_account_id: str, file: list[UploadFile], db) -> dict:
-    _get_account(db, broker_account_id, BrokerType.T212)
+    broker_account_id = _get_account(db, broker_account_id, BrokerType.T212).id
 
     # 1) parse everything up front
     parsed: list[tuple[str, list[ParsedTrade], list[UnsupportedRow]]] = []
@@ -581,7 +605,7 @@ UNKNOWN_CURRENCY = "Unknown price currency - trades not imported"
 
 
 def _import_xtb(broker_account_id: str, file: list[UploadFile], db, fx: FxService, currency: str | None) -> dict:
-    _get_account(db, broker_account_id, BrokerType.XTB)
+    broker_account_id = _get_account(db, broker_account_id, BrokerType.XTB).id
     chosen = currency.strip().upper() if currency else None
     if chosen is not None and not re.fullmatch(r"[A-Z]{3}", chosen):
         raise HTTPException(status_code=422, detail="currency: a three-letter code like CZK, EUR or USD")
@@ -595,7 +619,7 @@ def _import_xtb(broker_account_id: str, file: list[UploadFile], db, fx: FxServic
         except ValueError as e:
             raise HTTPException(status_code=422, detail=f"{name}: {e}")
 
-    # 2) the account currency: from the files (XLSX header), the form, and earlier imports
+    # 2) the account currency: from the files (a sheet or the file name), the form, and earlier imports
     stated = {x.currency for _, x in parsed if x.currency}
     if len(stated) > 1:
         raise HTTPException(status_code=422, detail=(
@@ -618,9 +642,22 @@ def _import_xtb(broker_account_id: str, file: list[UploadFile], db, fx: FxServic
             f"This account already has trades from an XTB account in {', '.join(sorted(earlier))}, "
             f"not {account_ccy}. Is it the right account?"))
 
-    # 3) price currencies
+    # 3) price currencies (a symbol that is already in the account keeps its currency)
     all_trades = [t for _, x in parsed for t in x.trades]
-    price_ccy, unresolved = resolve_currencies(all_trades, account_ccy, fx)
+    known_ccy = {
+        ticker: ccy
+        for ticker, ccy in db.query(Transaction.ticker, Transaction.currency)
+        .filter(Transaction.broker_account_id == broker_account_id)
+        .distinct()
+    }
+    price_ccy, unresolved = resolve_currencies(all_trades, account_ccy, fx, known_ccy)
+    if not stated:  # only chosen in the form: do the amounts agree?
+        fits, better = check_account_currency(all_trades, price_ccy, account_ccy, fx)
+        if not fits:
+            raise HTTPException(status_code=422, detail=(
+                f"The amounts in this export do not fit an XTB account in {account_ccy}"
+                + (f" - they look like {better}" if better else "")
+                + ". Choose the account's currency next to the upload button."))
 
     # 4) store what is new
     known = {
