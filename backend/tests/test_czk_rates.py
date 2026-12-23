@@ -1,5 +1,7 @@
 """GET /portfolio/fx/czk: today's CNB rates for the CZK totals in the overview."""
 
+from datetime import date
+
 from conftest import FAKE_RATES, fake_cnb_year, fx_override
 
 from app.api.tax import get_fx_service
@@ -44,22 +46,26 @@ def test_unreachable_cnb_is_one_attempt_and_a_503(client):
 
         raise FxUnavailable("offline")
 
-    app.dependency_overrides[get_fx_service] = fx_override(offline)
+    # a fixed day: in early January two years are needed, so there are two attempts
+    app.dependency_overrides[get_fx_service] = fx_override(offline, today=date(2026, 12, 23))
     r = client.get("/portfolio/fx/czk?currencies=USD,EUR,GBP,CHF")
     assert r.status_code == 503
     assert len(calls) == 1  # not once per currency
 
 
 def test_early_january_uses_last_years_rate(client):
-    from datetime import date
+    calls = []
 
-    def only_last_year(year):
-        # this year's file exists but has no business day yet before Jan 2
-        if year == 2027:
-            return "Date|1 USD\n04.01.2027|30.0"
-        return fake_cnb_year(year)
+    def fetch(year):
+        # asked for a year without any rate yet, the CNB answers with the newest file it has
+        # (checked on 23 Dec 2026: year.txt?year=2027 returned 2026)
+        calls.append(year)
+        return fake_cnb_year(min(year, 2026))
 
-    app.dependency_overrides[get_fx_service] = fx_override(only_last_year, today=date(2027, 1, 1))
-    body = client.get("/portfolio/fx/czk?currencies=USD").json()
-    assert body["rates"] == {"USD": FAKE_RATES["USD"]}
-    assert body["date"] == "2027-01-01"
+    app.dependency_overrides[get_fx_service] = fx_override(fetch, today=date(2027, 1, 2))
+    body = client.get("/portfolio/fx/czk?currencies=USD,EUR,GBP").json()
+    assert body["rates"] == {c: FAKE_RATES[c] for c in ("EUR", "GBP", "USD")}
+    assert body["date"] == "2026-12-31"  # the day the rates are really from
+    assert calls == [2027, 2026]  # the file without 2027 is not downloaded again for every currency
+    client.get("/portfolio/fx/czk?currencies=USD,EUR,GBP")
+    assert calls.count(2027) == 1  # nor for every page load

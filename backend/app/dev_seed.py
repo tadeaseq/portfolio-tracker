@@ -4,7 +4,9 @@ Local test data, for any database (SQLite or Postgres).
     uv run python -m app.dev_seed          # test user + T212 account (start.sh runs this)
     uv run python -m app.dev_seed --xtb    # + an XTB account with sample positions
 
-Safe to run again: existing rows are kept, the sample XTB positions are replaced.
+Safe to run again: existing rows are kept, the sample XTB positions are replaced. The T212
+account is only created in an empty database (or with --xtb), so one that was deleted in the
+UI does not come back with the next ./start.sh.
 """
 
 import sys
@@ -25,10 +27,11 @@ def seed(with_xtb: bool = False) -> None:
     Base.metadata.create_all(bind=engine)
     db = SessionLocal()
     try:
-        if db.get(User, TEST_USER_ID) is None:
+        first_start = db.query(User).first() is None
+        if (first_start or with_xtb) and db.get(User, TEST_USER_ID) is None:
             db.add(User(id=TEST_USER_ID, email="test@example.com"))
             db.flush()
-        if db.get(BrokerAccount, T212_ACCOUNT_ID) is None:
+        if (first_start or with_xtb) and db.get(BrokerAccount, T212_ACCOUNT_ID) is None:
             db.add(BrokerAccount(id=T212_ACCOUNT_ID, user_id=TEST_USER_ID, broker_type=BrokerType.T212,
                                  display_name="T212 main"))
         if with_xtb:

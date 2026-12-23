@@ -15,6 +15,10 @@ How rates are obtained
   * the current year is refreshed (at most every 12 hours) when a date past
     the newest stored one is asked for
   * a weekend / holiday uses the last rate published before it
+  * in the first days of January the CNB still answers with last year's file, so the
+    new year has no rate yet and the last one of December is used
+  * when the CNB can't be reached, the stored rates are used as long as they are
+    fresh enough (MAX_RATE_AGE)
   * CZK = 1, and GBX (pence) = GBP / 100 because the CNB has no GBX
   * if the server can't reach the CNB, the same yearly file can be uploaded by
     hand (POST /portfolio/tax/fx/upload) - it is parsed by the same code
@@ -51,6 +55,11 @@ MAX_RATE_AGE = timedelta(days=7)
 def _utcnow() -> datetime:
     """Now in UTC, as a naive datetime (the database stores naive UTC)."""
     return datetime.now(UTC).replace(tzinfo=None)
+
+
+def _early_january(year: int, d: date) -> bool:
+    """`d` can be before the first rate of `year` (published on its first business day)."""
+    return d <= date(year, 1, 10)
 
 
 class FxUnavailable(Exception):
@@ -152,7 +161,7 @@ def fetch_year_text(year: int) -> str:
         url = template.format(year=year)
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "portfolio-tracker/0.1"})
-            with urllib.request.urlopen(req, timeout=30) as resp:
+            with urllib.request.urlopen(req, timeout=10) as resp:
                 text = resp.read().decode("utf-8", errors="replace")
             if parse_cnb_year_txt(text):
                 return text
@@ -207,13 +216,14 @@ class FxService:
         self._years: set[int] = set()
         self._series: dict[str, tuple[list[date], list[float]]] = {}
         self._unified: dict[tuple[str, int], tuple[float, int]] = {}
+        self._failed: dict[int, FxUnavailable] = {}  # years whose download failed: not tried again
 
     # -- loading
     def _needs_download(self, year: int, wanted: date) -> bool:
         marker = self.db.get(FxYearLoaded, str(year))
-        if marker is None or marker.max_date is None:
+        if marker is None:
             return True
-        if wanted <= marker.max_date:
+        if marker.max_date is not None and wanted <= marker.max_date:
             return False  # already covered
         if marker.loaded_at and marker.loaded_at.date() > date(year, 12, 31):
             return False  # downloaded after the year ended -> the year is complete
@@ -223,8 +233,19 @@ class FxService:
         return _utcnow() - marker.loaded_at > REFRESH_AFTER
 
     def _ensure_year(self, year: int, wanted: date) -> None:
-        if self._needs_download(year, wanted):
-            self._download(year)
+        """Load the rates of `year`, downloading them first when `wanted` is not covered yet."""
+        if year not in self._failed and self._needs_download(year, wanted):
+            try:
+                self._download(year)
+            except FxUnavailable as e:
+                self._failed[year] = e
+        if year in self._failed:
+            # Go on with what is stored (_lookup refuses a rate that is too old). Nothing is
+            # stored: an error, except in early January, when last year's rate is the right one.
+            marker = self.db.get(FxYearLoaded, str(year))
+            nothing_stored = marker is None or marker.max_date is None
+            if nothing_stored and not _early_january(year, wanted):
+                raise self._failed[year]
         if year not in self._years:
             start, end = date(year, 1, 1), date(year, 12, 31)
             for r in self.db.query(FxRate).filter(FxRate.rate_date >= start, FxRate.rate_date <= end):
@@ -254,6 +275,8 @@ class FxService:
         if i < 0:
             return None
         if d - dates[i] > MAX_RATE_AGE:
+            if d.year in self._failed:  # the real reason: the newer rates could not be downloaded
+                raise self._failed[d.year]
             raise FxUnavailable(
                 f"Nejnovější kurz ČNB pro {code} k datu {d.isoformat()} je z {dates[i].isoformat()} "
                 "– roční soubor kurzů je pravděpodobně neúplný. Nahraj aktuální soubor "
@@ -269,7 +292,7 @@ class FxService:
         retried for every currency.
         """
         self._ensure_year(d.year, d)
-        if d <= date(d.year, 1, 10):  # before the first rate of the year: last year's
+        if _early_january(d.year, d):  # before the first rate of the year: last year's
             self._ensure_year(d.year - 1, d)
         rates: dict[str, float] = {}
         missing: list[str] = []
@@ -279,6 +302,11 @@ class FxService:
             except FxUnavailable:
                 missing.append(code)
         return rates, missing
+
+    def newest_day(self, d: date) -> date:
+        """The day the rates used for `d` are from (`d` itself, or the last business day before)."""
+        days = [dates[i - 1] for dates, _ in self._series.values() if (i := bisect_right(dates, d))]
+        return max(days, default=d)
 
     def rate(self, currency: str, d: date) -> float:
         code = currency.strip().upper()

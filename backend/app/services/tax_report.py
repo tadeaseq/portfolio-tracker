@@ -55,7 +55,7 @@ Rules used (simplified; not tax advice - always check your own situation)
 from collections import defaultdict, deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from app.services.securities import split_events
@@ -131,10 +131,16 @@ def add_years(d: date, years: int) -> date:
         return date(d.year + years, 3, 1)
 
 
-def time_test_met(bought: date, sold: date, years: float) -> bool:
+def first_exempt_day(bought: date, years: float) -> date:
+    """The first day a sale passes the time test: the day AFTER the anniversary. Also used by
+    the holding-period table, so it never calls shares tax-free earlier than the tax report."""
     if abs(years - round(years)) < 1e-9:
-        return sold > add_years(bought, round(years))
-    return (sold - bought).days > years * 365.25
+        return add_years(bought, round(years)) + timedelta(days=1)
+    return bought + timedelta(days=int(years * 365.25) + 1)
+
+
+def time_test_met(bought: date, sold: date, years: float) -> bool:
+    return sold >= first_exempt_day(bought, years)
 
 
 def fee_label(kind: str) -> str:

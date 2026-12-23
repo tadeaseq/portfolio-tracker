@@ -246,7 +246,9 @@ def positions_from_trades(trades: list) -> dict:
             pos["quantity"] += tx.quantity
             pos["avg_price"] = total_cost / pos["quantity"] if pos["quantity"] else 0.0
         elif tx.side == "SELL":
-            pos["quantity"] -= tx.quantity
+            # never below zero: when the purchase is missing from the uploaded history, the rest
+            # of the sale can't be paired (compute_open_lots and the tax report do the same)
+            pos["quantity"] = max(0.0, pos["quantity"] - tx.quantity)
         elif tx.side == "SPLIT_IN":
             old_ticker, old_qty = splits.get(id(tx), (None, 0.0))
             old_pos = positions.get(old_ticker)

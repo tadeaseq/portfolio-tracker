@@ -1,10 +1,19 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { getLots, type Lot, type LotMethod } from "@/lib/api";
+import { fmtShares, getLots, type Lot, type LotMethod } from "@/lib/api";
 
-const MS_PER_DAY = 86400000;
 const DAYS_PER_YEAR = 365.25;
+const MAX_YEARS = 50; // what the backend accepts
+
+// "2026-12-24" -> "24 Dec 2026" (a calendar day: no time zone may move it)
+const day = (iso: string) =>
+  new Date(`${iso}T00:00:00Z`).toLocaleDateString("en-GB", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    timeZone: "UTC",
+  });
 
 export default function TaxLotsTable({
   brokerFilter,
@@ -21,8 +30,7 @@ export default function TaxLotsTable({
 
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
-    getLots(method)
+    getLots(method, thresholdYears)
       .then((data) => {
         if (!cancelled) {
           setLots(data);
@@ -38,23 +46,16 @@ export default function TaxLotsTable({
     return () => {
       cancelled = true;
     };
-  }, [method, refreshKey]);
+  }, [method, thresholdYears, refreshKey]);
 
-  const thresholdDays = Math.round(thresholdYears * DAYS_PER_YEAR);
-
+  // held days and the tax-free date come from the backend, which uses the same time test for
+  // the tax report - so this table can't call shares tax-free earlier than the report does
   const rows = useMemo(() => {
-    const now = Date.now();
     const filtered = brokerFilter === "ALL" ? lots : lots.filter((l) => l.broker === brokerFilter);
-    return filtered
-      .map((lot) => {
-        const boughtAt = new Date(lot.bought_at);
-        const heldDays = Math.floor((now - boughtAt.getTime()) / MS_PER_DAY);
-        return { lot, boughtAt, heldDays, eligible: heldDays >= thresholdDays };
-      })
-      .sort((a, b) => b.heldDays - a.heldDays);
-  }, [lots, brokerFilter, thresholdDays]);
+    return [...filtered].sort((a, b) => b.held_days - a.held_days);
+  }, [lots, brokerFilter]);
 
-  const eligibleCount = rows.filter((r) => r.eligible).length;
+  const eligibleCount = rows.filter((lot) => lot.days_left === 0).length;
 
   return (
     <div className="bg-paper-raised border border-line px-5 pt-5 pb-5 mt-7">
@@ -89,9 +90,10 @@ export default function TaxLotsTable({
           <input
             type="number"
             min={0}
+            max={MAX_YEARS}
             step={0.5}
             value={thresholdYears}
-            onChange={(e) => setThresholdYears(Math.max(0, Number(e.target.value) || 0))}
+            onChange={(e) => setThresholdYears(Math.min(MAX_YEARS, Math.max(0, Number(e.target.value) || 0)))}
             className="font-mono text-[0.82rem] bg-paper border border-line px-2 py-1.5 w-24 text-ink"
           />
         </label>
@@ -120,36 +122,38 @@ export default function TaxLotsTable({
               </tr>
             </thead>
             <tbody>
-              {rows.map((r, i) => {
-                const years = (r.heldDays / DAYS_PER_YEAR).toFixed(1);
-                const remaining = thresholdDays - r.heldDays;
+              {rows.map((lot, i) => {
+                const years = (lot.held_days / DAYS_PER_YEAR).toFixed(1);
                 return (
                   <tr key={i} className="hover:bg-paper">
-                    <td className="py-2 px-3 border-b border-line font-semibold">{r.lot.ticker}</td>
+                    <td className="py-2 px-3 border-b border-line font-semibold">{lot.ticker}</td>
                     <td className="py-2 px-3 border-b border-line">
                       <span className="inline-block px-1.5 py-0.5 border border-line font-mono text-[0.68rem] text-ink-soft">
-                        {r.lot.broker}
+                        {lot.broker}
                       </span>
                     </td>
-                    <td className="py-2 px-3 border-b border-line font-mono text-right">{r.lot.quantity}</td>
+                    <td className="py-2 px-3 border-b border-line font-mono text-right">{fmtShares(lot.quantity)}</td>
                     <td className="py-2 px-3 border-b border-line font-mono text-right">
-                      {r.lot.buy_price.toFixed(2)} {r.lot.currency}
+                      {lot.buy_price.toFixed(2)} {lot.currency}
                     </td>
                     <td className="py-2 px-3 border-b border-line font-mono text-right">
-                      {r.boughtAt.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}
+                      {day(lot.bought_on)}
                     </td>
                     <td className="py-2 px-3 border-b border-line font-mono text-right">
-                      {r.heldDays}d <span className="text-ink-soft">({years}y)</span>
+                      {lot.held_days}d <span className="text-ink-soft">({years}y)</span>
                     </td>
-                    <td className="py-2 px-3 border-b border-line">
-                      {r.eligible ? (
+                    <td className="py-2 px-3 border-b border-line whitespace-nowrap" title={`Tax-free from ${day(lot.tax_free_from)}`}>
+                      {lot.days_left === 0 ? (
                         <span className="inline-block px-2 py-0.5 text-[0.72rem] font-mono bg-gain-bg text-gain">
                           tax-free
                         </span>
                       ) : (
                         <span className="inline-block px-2 py-0.5 text-[0.72rem] font-mono bg-loss-bg text-loss">
-                          {remaining}d left
+                          {lot.days_left}d left
                         </span>
+                      )}
+                      {lot.days_left > 0 && (
+                        <span className="ml-2 font-mono text-[0.72rem] text-ink-soft">{day(lot.tax_free_from)}</span>
                       )}
                     </td>
                   </tr>

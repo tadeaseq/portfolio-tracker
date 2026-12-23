@@ -18,7 +18,14 @@ operation, and the comment carries what was traded:
 * Trades are recognised by the comment, not by the Type, which is translated into
   the language of the platform. Headers are matched in several languages, and a CSV
   without a known header is read in the documented column order.
-* Times are the local time of xStation (Prague) and are stored as UTC, like T212's.
+* The report xStation makes in 2026 has three sheets (Closed Positions, Cash Operations,
+  Open Positions) and more columns: Type, Instrument, Ticker, Category, Time, Amount, ID,
+  Comment, Product, Position ID. "Instrument" is the company name there - the symbol is in
+  "Ticker" - and the comment can repeat it ("OPEN BUY VOD.UK 100 @ 70.00").
+* Times are UTC when the sheet says so ("Date from (UTC)" above the table), otherwise the
+  local time of xStation (Prague). They are stored as UTC, like T212's.
+* The account currency is in the block above the table, in the summary of the Open
+  Positions sheet, or in the file name (EUR_<account>_<from>_<to>.xlsx) - or nowhere.
 * XTB's export has no ISIN and no currency per instrument: the currency comes from
   the exchange suffix of the symbol (AAPL.US -> USD, SPYL.DE -> EUR) and, where that is
   ambiguous (London lists in GBP, pence and USD), from the conversion ratio compared
@@ -34,7 +41,7 @@ import io
 import math
 import re
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, tzinfo
 from statistics import median
 from zoneinfo import ZoneInfo
 
@@ -47,16 +54,22 @@ HEADERS = {
     "id": {"id", "číslo", "nr", "numer"},
     "type": {"type", "typ", "tipo", "druh", "rodzaj", "art"},
     "time": {"time", "čas", "cas", "czas", "date", "datum", "data", "hora", "zeit", "date/time"},
-    "symbol": {"symbol", "instrument", "símbolo", "simbolo", "nástroj"},
+    "symbol": {"symbol", "ticker", "símbolo", "simbolo"},
+    # the company name when there is a symbol / ticker column too; some reports have only this one
+    "instrument": {"instrument", "instrumento", "nástroj"},
     "comment": {"comment", "komentář", "komentar", "komentarz", "comentário", "comentario", "kommentar"},
     "amount": {"amount", "částka", "castka", "kwota", "montante", "importe", "betrag", "suma"},
 }
 # the documented column order, for a CSV whose header is not recognised
 DEFAULT_ORDER = ["id", "type", "time", "symbol", "comment", "amount"]
 CURRENCY_LABELS = {"currency", "měna", "mena", "waluta", "moeda", "moneda", "währung", "account currency"}
+# EUR_51234567_2026-01-01_2026-11-20.xlsx
+_CURRENCY_IN_NAME = re.compile(r"^(CZK|EUR|USD|GBP|PLN|HUF|RON|CHF|SEK|NOK|DKK)_\d", re.IGNORECASE)
+_SYMBOL = r"[A-Z0-9]+(?:[._-][A-Z0-9]+)*\.[A-Z]{2,4}"
 
 _TRADE = re.compile(
-    r"^\s*(OPEN|CLOSE)\s+(BUY|SELL)\s+([0-9][0-9 .,]*?)(?:\s*/\s*[0-9][0-9 .,]*)?\s*@\s*([0-9]+(?:[.,][0-9]+)*)(?![0-9])",
+    r"^\s*(OPEN|CLOSE)\s+(BUY|SELL)\s+(?:(?P<symbol>" + _SYMBOL + r")\s+)?"
+    r"(?P<quantity>[0-9][0-9 .,]*?)(?:\s*/\s*[0-9][0-9 .,]*)?\s*@\s*(?P<price>[0-9]+(?:[.,][0-9]+)*)(?![0-9])",
     re.IGNORECASE,
 )
 # rows with a symbol that are cash, not a change of the holding (compared in lower case);
@@ -95,6 +108,7 @@ class XtbExport:
 
 
 def _norm(value) -> str:
+    """Lower case, single spaces."""
     return re.sub(r"\s+", " ", str(value if value is not None else "")).strip().lower()
 
 
@@ -113,17 +127,17 @@ def parse_number(value) -> float:
     return float(s)
 
 
-def parse_time(value) -> datetime:
-    """xStation local time (a datetime cell or text) -> naive UTC."""
+def parse_time(value, tz: tzinfo = XTB_TZ) -> datetime:
+    """A time of the export (a datetime cell or text), in the time zone `tz` -> naive UTC."""
     if isinstance(value, datetime):
-        local = value if value.tzinfo else value.replace(tzinfo=XTB_TZ)
+        local = value if value.tzinfo else value.replace(tzinfo=tz)
     elif isinstance(value, date):
-        local = datetime(value.year, value.month, value.day, tzinfo=XTB_TZ)
+        local = datetime(value.year, value.month, value.day, tzinfo=tz)
     else:
         raw = str(value).strip()
         for fmt in _TIME_FORMATS:
             try:
-                local = datetime.strptime(raw, fmt).replace(tzinfo=XTB_TZ)
+                local = datetime.strptime(raw, fmt).replace(tzinfo=tz)
                 break
             except ValueError:
                 continue
@@ -146,7 +160,7 @@ def _find_header(rows: list[list]) -> tuple[int, dict[str, int]] | None:
     for i, row in enumerate(rows[:60]):
         cols: dict[str, int] = {}
         for j, cell in enumerate(row):
-            name = _norm(cell)
+            name = _norm(cell).removesuffix(" (utc)")
             for key, names in HEADERS.items():
                 if name in names and key not in cols:
                     cols[key] = j
@@ -168,6 +182,26 @@ def _find_currency(rows: list[list]) -> str | None:
                     if re.fullmatch(r"[A-Z]{3}", code):
                         return code
     return None
+
+
+def _summary_currency(rows: list[list]) -> str | None:
+    """The account currency from the small summary of the Open Positions sheet
+    (Product | Metric | Amount | Currency). Other tables may have a currency per instrument."""
+    for r, row in enumerate(rows[:20]):
+        names = [_norm(c) for c in row]
+        if "metric" in names and "currency" in names:
+            return _find_currency(rows[r:r + 2])
+    return None
+
+
+def _name_currency(filename: str) -> str | None:
+    m = _CURRENCY_IN_NAME.match(re.split(r"[/\\]", filename)[-1])
+    return m.group(1).upper() if m else None
+
+
+def _times_are_utc(rows: list[list], header: int) -> bool:
+    """The block above the table (or its header) labels the times: "Date from (UTC)"."""
+    return any("(utc)" in _norm(c) for row in rows[:header + 1] for c in row)
 
 
 def _xlsx_tables(content: bytes) -> list[tuple[str, list[list]]]:
@@ -201,10 +235,13 @@ def _pick_table(content: bytes, filename: str) -> tuple[list[list], int, dict[st
     is_xlsx = content[:4] == b"PK\x03\x04" or filename.lower().endswith(".xlsx")
     if is_xlsx:
         found = []
+        summary_currency = None
         for title, rows in _xlsx_tables(content):
             header = _find_header(rows)
             if header:
                 found.append((title, rows, header))
+            else:
+                summary_currency = summary_currency or _summary_currency(rows)
         if not found:
             raise ValueError(
                 "no 'Cash operations' table found - export Account history -> Cash operations "
@@ -214,16 +251,17 @@ def _pick_table(content: bytes, filename: str) -> tuple[list[list], int, dict[st
         title, rows, (h, cols) = next(
             (f for f in found if re.search(r"cash|oper|hotovost", f[0], re.IGNORECASE)), found[0]
         )
-        return rows, h, cols, _find_currency(rows[:h])
+        return rows, h, cols, _find_currency(rows[:h]) or summary_currency or _name_currency(filename)
     rows = _csv_table(content)
     header = _find_header(rows)
     if header:
         h, cols = header
-        return rows, h, cols, _find_currency(rows[:h])
+        return rows, h, cols, _find_currency(rows[:h]) or _name_currency(filename)
     # no known header (another language?): the documented column order, if the rows fit it
     if rows and len(rows[0]) >= 6:
         first_is_data = _clean_id(rows[0][0]).isdigit()
-        return rows, (-1 if first_is_data else 0), {k: i for i, k in enumerate(DEFAULT_ORDER)}, None
+        return (rows, (-1 if first_is_data else 0), {k: i for i, k in enumerate(DEFAULT_ORDER)},
+                _name_currency(filename))
     raise ValueError(
         "this does not look like an XTB cash operations export "
         "(expected the columns ID, Type, Time, Symbol, Comment, Amount)"
@@ -236,6 +274,7 @@ def parse_xtb(content: bytes, filename: str = "") -> XtbExport:
     """Parse an XTB cash operations export (CSV or XLSX). Raises ValueError for a file
     that is not one."""
     rows, h, cols, currency = _pick_table(content, filename)
+    tz = UTC if _times_are_utc(rows, h) else XTB_TZ
 
     def cell(row: list, key: str):
         j = cols.get(key)
@@ -251,18 +290,18 @@ def parse_xtb(content: bytes, filename: str = "") -> XtbExport:
         if not ext_id.isdigit():
             continue  # summary ("Total") and empty rows
         kind = str(cell(row, "type") or "").strip()
-        symbol = str(cell(row, "symbol") or "").strip().upper()
         comment = str(cell(row, "comment") or "").strip()
+        m = _TRADE.match(comment)
+        symbol = str(cell(row, "symbol") or (m and m["symbol"]) or cell(row, "instrument") or "").strip().upper()
         try:
-            executed_at = parse_time(cell(row, "time"))
+            executed_at = parse_time(cell(row, "time"), tz)
             amount = parse_number(cell(row, "amount"))
         except (TypeError, ValueError) as e:
             raise ValueError(f"row {n} (ID {ext_id}): {e}") from e
 
-        m = _TRADE.match(comment)
         if m and symbol:
             action, direction = m.group(1).upper(), m.group(2).upper()
-            quantity, price = parse_number(m.group(3)), parse_number(m.group(4))
+            quantity, price = parse_number(m["quantity"]), parse_number(m["price"])
             if direction == "SELL" or quantity <= 0 or price <= 0:
                 # a short position (CFD) or a broken row: not a stock trade we can account for
                 unsupported.append(UnsupportedRow(action=comment, ticker=symbol, isin="", executed_at=executed_at,
@@ -315,9 +354,17 @@ SUFFIX_CURRENCIES = {
 FALLBACK_CURRENCIES = ["USD", "EUR", "GBP", "GBX", "CZK", "PLN", "CHF"]
 # XTB's conversion fee is 0.5 %; more than this apart means "not this currency"
 RATE_TOLERANCE = math.log(1.05)
+# "priced in the account currency" when there are no rates to rule the other currencies out:
+# nothing was converted, so Amount is quantity x price (up to rounding)
+SAME_CURRENCY_TOLERANCE = math.log(1.005)
+# more than this apart over the whole export: the account is not in the currency that was chosen
+WRONG_ACCOUNT_CURRENCY = math.log(1.2)
+ACCOUNT_CURRENCIES = ["CZK", "EUR", "USD", "GBP", "PLN", "HUF", "RON", "CHF"]
 
 
-def resolve_currencies(trades: list[XtbTrade], account_currency: str, fx=None) -> tuple[dict[str, str], list[str]]:
+def resolve_currencies(
+    trades: list[XtbTrade], account_currency: str, fx=None, known: dict[str, str] | None = None
+) -> tuple[dict[str, str], list[str]]:
     """
     The price currency of every symbol, and the symbols it could not be determined for.
 
@@ -326,7 +373,9 @@ def resolve_currencies(trades: list[XtbTrade], account_currency: str, fx=None) -
     FxService) is closest to what XTB actually charged (Amount / quantity / price) wins;
     the account currency itself needs no rates (the ratio is ~1). Without a clear
     winner the symbol is left out rather than imported with a wrong currency.
+    `known`: currencies of symbols imported into the account before - they stay.
     """
+    known = known or {}
     by_symbol: dict[str, list[XtbTrade]] = {}
     for t in trades:
         by_symbol.setdefault(t.symbol, []).append(t)
@@ -335,6 +384,9 @@ def resolve_currencies(trades: list[XtbTrade], account_currency: str, fx=None) -
     resolved: dict[str, str] = {}
     unresolved: list[str] = []
     for symbol, rows in sorted(by_symbol.items()):
+        if symbol in known:
+            resolved[symbol] = known[symbol]
+            continue
         suffix = symbol.rsplit(".", 1)[1] if "." in symbol else ""
         candidates = SUFFIX_CURRENCIES.get(suffix)
         if candidates and len(candidates) == 1:
@@ -343,24 +395,60 @@ def resolve_currencies(trades: list[XtbTrade], account_currency: str, fx=None) -
         candidates = candidates or [account_currency, *[c for c in FALLBACK_CURRENCIES if c != account_currency]]
 
         best: tuple[float, str] | None = None
+        all_compared = True
         for ccy in candidates:
-            errors = []
-            for t in rows:
-                if t.quantity * t.price <= 0 or t.amount <= 0:
-                    continue
-                charged = t.amount / (t.quantity * t.price)  # account currency per 1 price unit
-                expected = 1.0 if ccy == account_currency else rates.cross(ccy, account_currency, t.executed_at.date())
-                if expected:
-                    errors.append(abs(math.log(charged / expected)))
-            if errors:
-                score = median(errors)
-                if best is None or score < best[0]:
-                    best = (score, ccy)
-        if best is not None and best[0] <= RATE_TOLERANCE:
+            score = _conversion_error(rows, {symbol: ccy}, account_currency, rates)
+            if score is None:
+                all_compared = False
+            elif best is None or score < best[0]:
+                best = (score, ccy)
+        tolerance = RATE_TOLERANCE
+        if best is not None and best[1] == account_currency and not all_compared:
+            # EUR/USD is often within 5 % of 1, so without rates "about 1" proves nothing
+            tolerance = SAME_CURRENCY_TOLERANCE
+        if best is not None and best[0] <= tolerance:
             resolved[symbol] = best[1]
         else:
             unresolved.append(symbol)
     return resolved, unresolved
+
+
+def _conversion_error(
+    trades: list[XtbTrade], price_currency: dict[str, str], account_currency: str, rates: "_Rates"
+) -> float | None:
+    """How far XTB's conversions are from the CNB rates if the account is in `account_currency`
+    (median of |log ratio|: 0 = the same, 0.05 = about 5 %). None: nothing could be compared."""
+    errors = []
+    for t in trades:
+        ccy = price_currency.get(t.symbol)
+        if ccy is None or t.quantity * t.price <= 0 or t.amount <= 0:
+            continue
+        charged = t.amount / (t.quantity * t.price)  # account currency per 1 price unit
+        expected = 1.0 if ccy == account_currency else rates.cross(ccy, account_currency, t.executed_at.date())
+        if expected:
+            errors.append(abs(math.log(charged / expected)))
+    return median(errors) if errors else None
+
+
+def check_account_currency(
+    trades: list[XtbTrade], price_currency: dict[str, str], account_currency: str, fx=None
+) -> tuple[bool, str | None]:
+    """
+    Do the amounts fit an account in `account_currency`? (fits, the currency they fit instead).
+
+    A CSV does not say its currency, so the user picks it. A wrong pick would store nonsense
+    as XTB's exchange rate (1 USD = 0.88 CZK for a euro account).
+    """
+    rates = _Rates(fx)
+    error = _conversion_error(trades, price_currency, account_currency, rates)
+    if error is None or error <= WRONG_ACCOUNT_CURRENCY:
+        return True, None
+    others = [
+        (e, ccy) for ccy in ACCOUNT_CURRENCIES
+        if ccy != account_currency and (e := _conversion_error(trades, price_currency, ccy, rates)) is not None
+    ]
+    best = min(others, default=None)
+    return False, best[1] if best and best[0] <= RATE_TOLERANCE else None
 
 
 class _Rates:

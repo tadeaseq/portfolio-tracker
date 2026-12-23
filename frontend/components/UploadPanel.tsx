@@ -26,7 +26,7 @@ const IMPORTERS: Record<ImportBroker, { button: string; accept: string; hint: st
   XTB: {
     button: "Upload XTB exports (.xlsx, .csv)",
     accept: ".xlsx,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv",
-    hint: "xStation → Account history → Cash operations → Export. Overlapping exports are safe.",
+    hint: "xStation → History → export the report as Excel (the Cash Operations sheet is read). Overlapping exports are safe.",
   },
 };
 const XTB_CURRENCIES = ["CZK", "EUR", "USD", "GBP", "PLN"]; // used when a CSV export does not say it

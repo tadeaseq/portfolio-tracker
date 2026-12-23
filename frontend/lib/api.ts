@@ -31,7 +31,7 @@ export interface Transaction {
   price: number;
   currency: string;
   fee: number;
-  executed_at: string; // ISO datetime
+  executed_at: string; // ISO datetime (UTC) - read it with utcDate()
   broker: string;
 }
 
@@ -41,7 +41,11 @@ export interface Lot {
   quantity: number;
   buy_price: number;
   currency: string;
-  bought_at: string; // ISO datetime
+  bought_at: string; // ISO datetime (UTC)
+  bought_on: string; // YYYY-MM-DD, the Czech calendar day the time test counts from
+  held_days: number;
+  tax_free_from: string; // YYYY-MM-DD, first day a sale passes the time test
+  days_left: number; // until then; 0 = passed
 }
 
 export interface BrokerAccount {
@@ -121,8 +125,23 @@ export async function getTransactions(): Promise<Transaction[]> {
   return res.json();
 }
 
-export async function getLots(method: LotMethod): Promise<Lot[]> {
-  const res = await fetch(`${API_BASE_URL}/portfolio/lots?method=${method}`, { cache: "no-store" });
+/**
+ * A time from the backend. It stores and sends UTC without a zone ("2026-01-05T22:30:00"),
+ * which `new Date()` alone would read as local time.
+ */
+export function utcDate(iso: string): Date {
+  return new Date(/(Z|[+-]\d\d:?\d\d)$/.test(iso) ? iso : `${iso}Z`);
+}
+
+/** Number of shares: without the noise of floating point sums (12.299999999999999). */
+export function fmtShares(quantity: number): string {
+  return String(Number(quantity.toFixed(8)));
+}
+
+/** Open lots; `timeTestYears` = the holding period after which a sale is tax-free. */
+export async function getLots(method: LotMethod, timeTestYears: number): Promise<Lot[]> {
+  const query = new URLSearchParams({ method, time_test_years: String(timeTestYears) });
+  const res = await fetch(`${API_BASE_URL}/portfolio/lots?${query}`, { cache: "no-store" });
   if (!res.ok) {
     throw new Error(`Failed to fetch lots: ${res.status}`);
   }

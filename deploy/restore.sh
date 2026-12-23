@@ -62,9 +62,12 @@ echo "Stopping the app..."
 compose stop frontend backend
 # Written by the container's own user (uid 10001), so the file gets the right owner without
 # sudo. The old journal goes too: it belongs to the old file.
+restored=1
 compose run --rm --no-deps -T backend sh -c \
-  'cat > /data/portfolio.db.restore && mv /data/portfolio.db.restore /data/portfolio.db && rm -f /data/portfolio.db-journal' \
-  < "$tmp"
+  'cat > /data/portfolio.db.restore && mv /data/portfolio.db.restore /data/portfolio.db && rm -f /data/portfolio.db-journal \
+     || { rm -f /data/portfolio.db.restore; exit 1; }' \
+  < "$tmp" || restored=0   # e.g. a full disk: the old file is still in place, so go on with it
 echo "Starting the app..."
 compose up -d --wait --wait-timeout "${WAIT_TIMEOUT:-300}"
+[ "$restored" = "1" ] || fail "the backup could not be written - the app runs with the data it had before"
 echo "Restored from $src"
